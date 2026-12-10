@@ -63,6 +63,8 @@ namespace gerber_lib
         int unknown_count{};
 
         gerber_stats() = default;
+        gerber_stats(gerber_stats const &) = delete;
+        gerber_stats &operator=(gerber_stats const &) = delete;
 
         ~gerber_stats()
         {

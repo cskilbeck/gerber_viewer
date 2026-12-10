@@ -84,31 +84,50 @@ namespace gerber
     int gerber_drawer::flag_touching_entities(rect const &world_rect, int clear_flags, int set_flags)
     {
         int n = 0;
+        vec2f bl(world_rect.min_pos);
+        vec2f tr(world_rect.max_pos);
+        vec2f tl{ bl.x, tr.y };
+        vec2f br{ tr.x, bl.y };
+
+        auto point_in_entity = [this](tesselator_entity const &e, vec2f const &pt) {
+            bool inside = false;
+            size_t contour_start = e.outline_offset;
+            for(int c = 0; c < e.num_contours; ++c) {
+                int contour_size = contour_sizes[e.contour_offset + c];
+                if(contour_size >= 3 && point_in_poly(outline_vertices.data() + contour_start, contour_size, pt)) {
+                    inside = !inside;
+                }
+                contour_start += contour_size;
+            }
+            return inside;
+        };
+
         for(auto &e : entities) {
             e.flags &= ~clear_flags;
             bool hit = world_rect.contains_rect(e.bounds);
-            if(!hit) {
-                // if any corner is inside, it's a hit
-                vec2f bl(world_rect.min_pos);
-                vec2f tr(world_rect.max_pos);
-                vec2f tl{ bl.x, tr.y };
-                vec2f br{ tr.x, bl.y };
-                auto p = outline_vertices.data() + e.outline_offset;
-                int s = e.outline_size;
-                hit = point_in_poly(p, s, bl) || point_in_poly(p, s, tr) || point_in_poly(p, s, tl) || point_in_poly(p, s, br);
-            }
-            // else do more expensive check (if bounding rects overlap)
             if(!hit && world_rect.overlaps_rect(e.bounds)) {
-                int s = e.outline_offset;
-                int end = s + e.outline_size - 1;
-                int t = end;
-                for(; s != end; t = s++) {
-                    vec2f const &p1 = outline_vertices[s];
-                    vec2f const &p2 = outline_vertices[t];
-                    if(line_intersects_rect(world_rect, p1, p2)) {
-                        hit = true;
-                        break;
+                // if any corner is inside, it's a hit
+                hit = point_in_entity(e, bl) || point_in_entity(e, tr) || point_in_entity(e, tl) || point_in_entity(e, br);
+            }
+            // else do more expensive edge-intersection check (if bounding rects overlap)
+            if(!hit && world_rect.overlaps_rect(e.bounds)) {
+                size_t contour_start = e.outline_offset;
+                for(int c = 0; c < e.num_contours && !hit; ++c) {
+                    int contour_size = contour_sizes[e.contour_offset + c];
+                    if(contour_size >= 2) {
+                        size_t s = contour_start;
+                        size_t end = contour_start + contour_size - 1;
+                        size_t t = end;
+                        for(; s <= end; t = s++) {
+                            vec2f const &p1 = outline_vertices[s];
+                            vec2f const &p2 = outline_vertices[t];
+                            if(line_intersects_rect(world_rect, p1, p2)) {
+                                hit = true;
+                                break;
+                            }
+                        }
                     }
+                    contour_start += contour_size;
                 }
             }
             if(hit) {
@@ -142,9 +161,20 @@ namespace gerber
         vec2f pos = vec2f(point);
         for(auto &e : entities) {
             e.flags &= ~clear_flags;
-            if(e.bounds.contains(point) && point_in_poly(outline_vertices.data() + e.outline_offset, e.outline_size, pos)) {
-                e.flags |= set_flags;
-                n += 1;
+            if(e.bounds.contains(point)) {
+                bool inside = false;
+                size_t contour_start = e.outline_offset;
+                for(int c = 0; c < e.num_contours; ++c) {
+                    int contour_size = contour_sizes[e.contour_offset + c];
+                    if(contour_size >= 3 && point_in_poly(outline_vertices.data() + contour_start, contour_size, pos)) {
+                        inside = !inside;
+                    }
+                    contour_start += contour_size;
+                }
+                if(inside) {
+                    e.flags |= set_flags;
+                    n += 1;
+                }
             }
         }
         return n;
@@ -167,8 +197,19 @@ namespace gerber
         int n = (int)entities.size();
         for(int i = 0; i < n; ++i) {
             tesselator_entity const &e = entities[i];
-            if(e.bounds.contains(point) && point_in_poly(outline_vertices.data() + e.outline_offset, e.outline_size, pos)) {
-                indices.push_back(i);
+            if(e.bounds.contains(point)) {
+                bool inside = false;
+                size_t contour_start = e.outline_offset;
+                for(int c = 0; c < e.num_contours; ++c) {
+                    int contour_size = contour_sizes[e.contour_offset + c];
+                    if(contour_size >= 3 && point_in_poly(outline_vertices.data() + contour_start, contour_size, pos)) {
+                        inside = !inside;
+                    }
+                    contour_start += contour_size;
+                }
+                if(inside) {
+                    indices.push_back(i);
+                }
             }
         }
     }
@@ -207,11 +248,13 @@ namespace gerber
             size_t contour_start = e.outline_offset;
             for(int c = 0; c < e.num_contours; ++c) {
                 int contour_size = contour_sizes[e.contour_offset + c];
-                size_t s = contour_start;
-                size_t t = contour_start + contour_size - 1;
-                size_t u = t;
-                for(; s <= u; t = s++) {
-                    outline_lines.emplace_back((uint32_t)s, (uint32_t)t, (uint32_t)id, 0);
+                if(contour_size >= 2) {
+                    size_t s = contour_start;
+                    size_t t = contour_start + contour_size - 1;
+                    size_t u = t;
+                    for(; s <= u; t = s++) {
+                        outline_lines.emplace_back((uint32_t)s, (uint32_t)t, (uint32_t)id, 0);
+                    }
                 }
                 contour_start += contour_size;
             }
@@ -354,8 +397,8 @@ namespace gerber
 
         size_t offset = temp_points.size();
 
-        auto add_point = [this](double x, double y) {
-            if(temp_points.empty() || fabs(temp_points.back().x - x) > THRESHOLD || fabs(temp_points.back().y - y) > THRESHOLD) {
+        auto add_point = [this, offset](double x, double y) {
+            if(temp_points.size() == offset || fabs(temp_points.back().x - x) > THRESHOLD || fabs(temp_points.back().y - y) > THRESHOLD) {
                 temp_points.emplace_back(static_cast<float>(x), static_cast<float>(y));
             }
         };
@@ -383,46 +426,49 @@ namespace gerber
                 double end = element.arc.end_degrees;
                 double arc_span = fabs(end - start);
 
-                // compute step size from deviation limit: sagitta = r * (1 - cos(theta/2))
-                // solve for theta: theta = 2 * acos(1 - deviation / r)
-                double arc_degrees;
-                double r = element.arc.radius;
-                if(r > deviation) {
-                    arc_degrees = 2.0 * rad_2_deg(acos(1.0 - deviation / r));
+                if(arc_span <= 0.0) {
+                    add_arc_point(element, start);
                 } else {
-                    arc_degrees = arc_span;
-                }
-
-                arc_degrees = std::min(arc_span / 8, arc_degrees);
-
-                double final_angle = end;
-
-                if(start < end) {
-                    for(double t = start; t < end; t += arc_degrees) {
-                        add_arc_point(element, t);
-                        final_angle = t;
+                    // compute step size from deviation limit: sagitta = r * (1 - cos(theta/2))
+                    // solve for theta: theta = 2 * acos(1 - deviation / r)
+                    double arc_degrees = arc_span;
+                    double r = fabs(element.arc.radius);
+                    if(r > deviation && deviation > 0.0) {
+                        double cos_val = std::clamp(1.0 - deviation / r, -1.0, 1.0);
+                        arc_degrees = 2.0 * rad_2_deg(acos(cos_val));
                     }
-                } else {
-                    for(double t = start; t > end; t -= arc_degrees) {
-                        add_arc_point(element, t);
-                        final_angle = t;
+
+                    int constexpr max_arc_steps = 4096;
+                    int steps = 8;
+                    if(arc_degrees > 0.0 && std::isfinite(arc_degrees)) {
+                        double raw_steps = std::ceil(arc_span / arc_degrees);
+                        steps = static_cast<int>(std::clamp(raw_steps, 8.0, static_cast<double>(max_arc_steps)));
                     }
-                }
-                if(final_angle != end) {
-                    add_arc_point(element, end);
+
+                    for(int i = 0; i <= steps; ++i) {
+                        double t = start + (end - start) * (static_cast<double>(i) / steps);
+                        add_arc_point(element, t);
+                    }
                 }
             } break;
             }
         }
 
-        if(temp_points.size() < 3) {
+        if(temp_points.size() - offset < 3) {
             LOG_INFO("CULLED SECTION OF ENTITY {} in {}", gnet->entity_id, name());
+            temp_points.truncate(offset);
             return ok;
         }
 
-        // if last point == first point, bin it
-        if(temp_points.back().x == temp_points.front().x && temp_points.back().y == temp_points.front().y) {
+        // if last point == first point of this contour, bin it
+        if(temp_points.back().x == temp_points[offset].x && temp_points.back().y == temp_points[offset].y) {
             temp_points.pop_back();
+        }
+
+        if(temp_points.size() - offset < 3) {
+            LOG_INFO("CULLED SECTION OF ENTITY {} in {}", gnet->entity_id, name());
+            temp_points.truncate(offset);
+            return ok;
         }
 
         // force counter clockwise ordering
@@ -447,13 +493,20 @@ namespace gerber
 
         Paths64 paths;
         for(const auto &entity : entities) {
-            Path64 path;
-            for(int i = 0; i < entity.outline_size; ++i) {
-                const vec2f &pt = outline_vertices[entity.outline_offset + i];
-                path.push_back(Point64(pt.x * CLIPPER_SCALE, pt.y * CLIPPER_SCALE));
-            }
-            if(!path.empty()) {
-                paths.push_back(path);
+            size_t contour_start = entity.outline_offset;
+            for(int c = 0; c < entity.num_contours; ++c) {
+                int contour_size = contour_sizes[entity.contour_offset + c];
+                if(contour_size >= 3) {
+                    Path64 path;
+                    path.reserve(contour_size);
+                    for(int i = 0; i < contour_size; ++i) {
+                        const vec2f &pt = outline_vertices[contour_start + i];
+                        path.push_back(Point64(static_cast<int64_t>(std::llround(static_cast<double>(pt.x) * CLIPPER_SCALE)),
+                                               static_cast<int64_t>(std::llround(static_cast<double>(pt.y) * CLIPPER_SCALE))));
+                    }
+                    paths.push_back(std::move(path));
+                }
+                contour_start += contour_size;
             }
         }
 

@@ -24,7 +24,7 @@ namespace gerber_lib
         file_size = size;
         file_pos = 0;
         line_number = 1;
-        filename = std::format("mem:0x{}:{}", file_data, file_size);
+        filename = std::format("mem:{:p}:{}", static_cast<void const *>(file_data), file_size);
         return ok;
     }
 
@@ -245,7 +245,7 @@ namespace gerber_lib
 
         while(!eof()) {
             CHECK(read_char(&c));
-            if(!isdigit(c)) {
+            if(c < '0' || c > '9') {
                 rewind(1);
                 break;
             }

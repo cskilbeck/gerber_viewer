@@ -76,7 +76,11 @@ namespace gerber_lib
 
     std::byte *allocate_address_space(size_t size)
     {
-        return (std::byte *)mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        void *p = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if(p == MAP_FAILED) {
+            return nullptr;
+        }
+        return static_cast<std::byte *>(p);
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -89,6 +93,12 @@ namespace gerber_lib
     }
 #endif
 
-    size_t system_page_size = get_page_size();
+    size_t get_system_page_size()
+    {
+        static size_t const page_size = get_page_size();
+        return page_size;
+    }
+
+    size_t system_page_size = get_system_page_size();
 
 }    // namespace gerber_lib

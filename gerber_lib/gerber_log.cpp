@@ -37,6 +37,9 @@ namespace
         return "";
 #else
         int l = level;
+        if(l < 0 || static_cast<size_t>(l) >= std::size(log_level_colors)) {
+            return default_color;
+        }
         return log_level_colors[l];
 #endif
     }
@@ -46,6 +49,9 @@ namespace
     constexpr char const *log_name(gerber_lib::gerber_log_level level)
     {
         int l = level;
+        if(l < 0 || static_cast<size_t>(l) >= std::size(log_level_names)) {
+            return "?";
+        }
         return log_level_names[l];
     }
 
@@ -71,7 +77,9 @@ namespace gerber_lib
         char const *level_color = log_color(level);
         std::string message = std::vformat(fmt, fmt_args);
         std::string log_message = std::format("{:010d}.{} {}{} {:<12.12s} {}{}", micros, micro10, level_color, level_name, context, reset_color, message);
-        log_emitter_function(log_message.c_str());
+        if(log_emitter_function != nullptr) {
+            log_emitter_function(log_message.c_str());
+        }
 
         if(level == log_level_fatal) {
             exit(1);

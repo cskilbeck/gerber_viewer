@@ -109,6 +109,8 @@ namespace gerber_lib
         std::string get_description(double scale, std::string const &units) const;
 
         gerber_aperture() = default;
+        gerber_aperture(gerber_aperture const &) = delete;
+        gerber_aperture &operator=(gerber_aperture const &) = delete;
 
         ~gerber_aperture();
 

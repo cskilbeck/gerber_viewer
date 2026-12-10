@@ -88,6 +88,9 @@ namespace gpu
 
     void device::shutdown()
     {
+        if(gpu) {
+            SDL_WaitForGPUIdle(gpu);
+        }
         if(gpu && window) {
             SDL_ReleaseWindowFromGPUDevice(gpu, window);
         }
@@ -611,7 +614,7 @@ namespace gpu
         dev.release_pipeline(line2);
         dev.release_pipeline(line2_additive);
         dev.release_sampler(nearest_sampler);
-        solid = color = layer_fill = blit = blit_blend_premultiplied = nullptr;
+        solid = color = color_lines = layer_fill = layer_fill_wireframe = blit = blit_blend_premultiplied = nullptr;
         selection = selection_blend = line2 = line2_additive = nullptr;
         nearest_sampler = nullptr;
     }

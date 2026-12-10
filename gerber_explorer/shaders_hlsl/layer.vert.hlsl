@@ -15,7 +15,7 @@ StructuredBuffer<uint> flags_buffer : register(t0, space0);
 struct VSInput
 {
     float2 position : TEXCOORD0;
-    int entity_id : TEXCOORD1;
+    uint entity_id : TEXCOORD1;
 };
 
 struct VSOutput

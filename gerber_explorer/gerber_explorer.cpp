@@ -52,7 +52,48 @@ namespace
 
     size_t next_layer_color{ 0 };
 
-    int next_index{ 1 };
+    std::atomic<int> next_index{ 1 };
+
+    //////////////////////////////////////////////////////////////////////
+    // RAII token that increments layer->job_count before enqueueing a job
+    // and decrements it when the job finishes, throws, or is cancelled.
+
+    struct layer_job_guard
+    {
+        gerber_layer *layer{ nullptr };
+
+        explicit layer_job_guard(gerber_layer *l) : layer(l)
+        {
+            if(layer != nullptr) {
+                layer->job_count.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        layer_job_guard(layer_job_guard &&other) noexcept : layer(std::exchange(other.layer, nullptr))
+        {
+        }
+
+        layer_job_guard &operator=(layer_job_guard &&other) noexcept
+        {
+            if(this != &other) {
+                if(layer != nullptr) {
+                    layer->job_count.fetch_sub(1, std::memory_order_release);
+                }
+                layer = std::exchange(other.layer, nullptr);
+            }
+            return *this;
+        }
+
+        layer_job_guard(layer_job_guard const &) = delete;
+        layer_job_guard &operator=(layer_job_guard const &) = delete;
+
+        ~layer_job_guard()
+        {
+            if(layer != nullptr) {
+                layer->job_count.fetch_sub(1, std::memory_order_release);
+            }
+        }
+    };
 
     //////////////////////////////////////////////////////////////////////
     // make a rectangle have a certain aspect ratio by shrinking or expanding it
@@ -671,24 +712,46 @@ void gerber_explorer::handle_mouse()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_closed()
+void gerber_explorer::destroy_layer(gerber_layer *l)
 {
-    bool should_save_files = pool.get_active_job_count(job_type_load_gerber) == 0;
-    save_settings(config_path(app_name, settings_filename), should_save_files);
-    pool.shut_down();
-    // after shut_down, all jobs are done, safe to delete deferred layers
-    for(auto *l : layers) {
+    if(l != nullptr) {
+        if(gpu_dev.gpu != nullptr) {
+            l->gpu_resources.release(gpu_dev);
+        }
         delete l;
     }
+}
+
+//////////////////////////////////////////////////////////////////////
+
+void gerber_explorer::on_closed()
+{
+    if(init_complete) {
+        bool should_save_files = pool.get_active_job_count(job_type_load_gerber) == 0;
+        save_settings(config_path(app_name, settings_filename), should_save_files);
+    }
+    pool.shut_down();
+    if(gpu_dev.gpu != nullptr) {
+        SDL_WaitForGPUIdle(gpu_dev.gpu);
+    }
+    // after shut_down, all jobs are done, safe to release GPU resources and delete all layers
+    for(auto *l : layers) {
+        destroy_layer(l);
+    }
     layers.clear();
+    {
+        std::lock_guard loaded_lock(loaded_mutex);
+        for(auto *l : loaded_layers) {
+            destroy_layer(l);
+        }
+        loaded_layers.clear();
+    }
     NFD_Quit();
     if(crosshair_cursor != nullptr) {
         SDL_DestroyCursor(crosshair_cursor);
+        crosshair_cursor = nullptr;
     }
     gpu_window::on_closed();
-    for(auto *l : layers) {
-        l->gpu_resources.release(gpu_dev);
-    }
     gpu_dev.release_buffer(gpu_quad_vbo);
     gpu_dev.release_buffer(gpu_overlay_vbo);
     gpu_render_target.cleanup(gpu_dev);
@@ -743,9 +806,9 @@ void gerber_explorer::close_all_layers()
     LOG_INFO("CLOSE ALL");
     set_active_entity(nullptr);
     select_layer(nullptr);
-    layers.remove_if([](gerber_layer *l) {
-        if(l->job_count.load() == 0) {
-            delete l;
+    layers.remove_if([this](gerber_layer *l) {
+        if(l->job_count.load(std::memory_order_acquire) == 0) {
+            destroy_layer(l);
             return true;
         }
         l->marked_for_deletion = true;
@@ -936,6 +999,7 @@ bool gerber_explorer::on_init()
     imgui_gpu_info.ColorTargetFormat = swapchain_format;
     imgui_gpu_info.MSAASamples = SDL_GPU_SAMPLECOUNT_1;
     ImGui_ImplSDLGPU3_Init(&imgui_gpu_info);
+    imgui_backends_initialized = true;
 
     crosshair_cursor = create_system_cursor(SDL_SYSTEM_CURSOR_CROSSHAIR);
 
@@ -1055,40 +1119,54 @@ void gerber_explorer::select_layer(gerber_layer *layer)
 
 void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t options, double pixels_per_world_unit)
 {
-    pool.add_job(job_type_tesselate, [this, layer, options, pixels_per_world_unit](std::stop_token st) {
-        layer->job_count.fetch_add(1);
-        DEFER(layer->job_count.fetch_sub(1));
-        bool force_outline = (options & tesselation_options_force_outline) != 0;
+    if(layer == nullptr) {
+        return;
+    }
+    tesselation_quality_t quality = settings.tesselation_quality;
+    bool force_outline = (options & tesselation_options_force_outline) != 0;
+    bool is_outline = force_outline || layer->is_outline_layer;
+    layer_job_guard guard(layer);
+
+    pool.add_job(job_type_tesselate, [this, layer, is_outline, quality, pixels_per_world_unit, guard = std::move(guard)](std::stop_token st) {
+        if(st.stop_requested()) {
+            return;
+        }
 
         // Atomically claim the idle drawer. If another retesselation job is already
         // running for this layer (possible in the non-blocking dynamic-tess path),
         // bail out - the running job will produce a result and another retesselation
         // will be triggered by the next debounce if needed.
         int d;
+        int old_d;
         {
             std::lock_guard l(layer_drawer_mutex);
             if(layer->retesselating) {
                 return;
             }
-            d = 1 - layer->current_drawer;
+            old_d = layer->current_drawer;
+            d = 1 - old_d;
             layer->retesselating = true;
         }
+        auto clear_retesselating = gerber_util::deferrer << [this, layer] {
+            std::lock_guard l(layer_drawer_mutex);
+            layer->retesselating = false;
+        };
 
         gerber_drawer *other_drawer = &layer->drawers[d];
-        using namespace gerber_lib;
-        auto layer_type = layer->layer_type();
-        layer->is_outline_layer = force_outline || is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
-        other_drawer->pixels_per_world_unit = layer->is_outline_layer ? 0 : pixels_per_world_unit;
-        other_drawer->tesselation_quality = layer->is_outline_layer ? tesselation_quality::high : settings.tesselation_quality;
+        other_drawer->pixels_per_world_unit = is_outline ? 0 : pixels_per_world_unit;
+        other_drawer->tesselation_quality = is_outline ? tesselation_quality::high : quality;
         other_drawer->set_gerber(&layer->file);
-        if(layer->is_outline_layer) {
+        if(st.stop_requested()) {
+            return;
+        }
+        if(is_outline) {
             other_drawer->create_mask();
         }
         // transfer entity flags (hovered/selected/active) from old drawer to new
         // NOTE: only transfer selection flags - fill/clear come from the new tesselation
         // and must not be overwritten (old_drawer->entity_flags is zero for layers that
         // were never rendered, which would wipe out the fill/clear flags)
-        gerber_drawer *old_drawer = &layer->drawers[layer->current_drawer];
+        gerber_drawer *old_drawer = &layer->drawers[old_d];
         for(auto &e : other_drawer->entities) {
             int id = e.entity_id();
             if(id >= 0 && id < (int)old_drawer->entity_flags.size()) {
@@ -1098,21 +1176,27 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
         {
             std::lock_guard l(layer_drawer_mutex);
             layer->current_drawer = d;
-            layer->retesselating = false;
         }
     });
 }
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load)
+void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::stop_token st)
 {
-    gerber_layer *layer = new gerber_layer();
+    if(st.stop_requested()) {
+        return;
+    }
+
+    auto layer = std::make_unique<gerber_layer>();
     layer->init();
     gerber_lib::gerber_error_code err = layer->file.parse_file(layer_to_load.filename.c_str());
     if(err != gerber_lib::ok) {
         LOG_ERROR("Error loading {} ({})", layer_to_load.filename, gerber_lib::get_error_text(err));
-        delete layer;
+        return;
+    }
+
+    if(st.stop_requested()) {
         return;
     }
 
@@ -1137,40 +1221,40 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load)
         layer->invert = layer_to_load.inverted;
         layer->fill_color = gpu::color_from_string(layer_to_load.color);
     }
-    next_index = std::max(layer->index + 1, next_index);
+    int prev = next_index.load(std::memory_order_relaxed);
+    while(layer->index + 1 > prev && !next_index.compare_exchange_weak(prev, layer->index + 1, std::memory_order_relaxed)) {
+    }
     layer->layer_order = d.layer_order;
 
     LOG_DEBUG("Finished loading {}, \"{}\"", layer->index, layer_to_load.filename);
 
-    pool.add_job(job_type_tesselate, [layer, this]([[maybe_unused]] std::stop_token st) {
-        layer->job_count.fetch_add(1);
-        DEFER(layer->job_count.fetch_sub(1));
+    using namespace gerber_lib;
+    auto layer_type = layer->layer_type();
+    layer->is_outline_layer = is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
+    layer->drawer->tesselation_quality = layer->is_outline_layer ? tesselation_quality::high : settings.tesselation_quality;
+    layer->drawer->set_gerber(&layer->file);
+    LOG_DEBUG("Tesselated ({}:{}) {}", layer_type_name(layer_type), layer->is_outline_layer, layer->filename());
 
-        using namespace gerber_lib;
-        auto layer_type = layer->layer_type();
-        layer->is_outline_layer = is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
-        layer->drawer->tesselation_quality = layer->is_outline_layer ? tesselation_quality::high : settings.tesselation_quality;
-        layer->drawer->set_gerber(&layer->file);
-        LOG_DEBUG("Tesselated ({}:{}) {}", layer_type_name(layer_type), layer->is_outline_layer, layer->filename());
-        if(layer->is_outline_layer) {
-            layer->drawer->create_mask();
-        }
+    if(st.stop_requested()) {
+        return;
+    }
 
-        // inform main thread that there's a new layer available and wait for it to pick it up
-        {
-            std::lock_guard loaded_lock(loaded_mutex);
-            loaded_layers.push_back(layer);
-        }
-        bool loaded = false;
-        while(!loaded && !st.stop_requested()) {
-            {
-                std::lock_guard loaded_lock(loaded_mutex);
-                loaded = loaded_layers.empty();
-                SDL_Event e{}; e.type = SDL_EVENT_USER; SDL_PushEvent(&e);
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(25));
-        }
-    });
+    if(layer->is_outline_layer) {
+        layer->drawer->create_mask();
+    }
+
+    if(st.stop_requested()) {
+        return;
+    }
+
+    // Hand off the completed layer to the main thread and wake the event loop
+    {
+        std::lock_guard loaded_lock(loaded_mutex);
+        loaded_layers.push_back(layer.release());
+    }
+    SDL_Event e{};
+    e.type = SDL_EVENT_USER;
+    SDL_PushEvent(&e);
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -1178,7 +1262,7 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load)
 void gerber_explorer::add_gerber(settings::layer_t const &layer)
 {
     settings::layer_t l = layer;
-    pool.add_job(job_type_load_gerber, [l, this]([[maybe_unused]] std::stop_token st) { load_gerber(l); });
+    pool.add_job(job_type_load_gerber, [l, this](std::stop_token st) { load_gerber(l, st); });
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -1323,18 +1407,23 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
             }
         }
     }
-    pool.add_job(job_type_export, [this, filepath, l, outline_layer, board_ext] (std::stop_token st) {
-        l->job_count.fetch_add(1);
-        if(outline_layer != nullptr) {
-            outline_layer->job_count.fetch_add(1);
+    bool const invert = l->invert;
+    tesselation_quality_t const quality = settings.tesselation_quality;
+    layer_job_guard layer_guard(l);
+    layer_job_guard outline_guard(outline_layer);
+
+    pool.add_job(job_type_export, [filepath, l, outline_layer, board_ext, invert, quality, layer_guard = std::move(layer_guard),
+                                   outline_guard = std::move(outline_guard)](std::stop_token st) {
+        if(st.stop_requested()) {
+            return;
         }
         LOG_CONTEXT("export", debug);
         LOG_INFO("Export {} as {}", l->name, filepath.string());
         gerber_3d::gpu_3d_drawer drawer;
         drawer.init();
-        drawer.tesselation_quality = settings.tesselation_quality;
+        drawer.tesselation_quality = quality;
         drawer.set_gerber(&l->file);
-        if(l->invert) {
+        if(invert) {
             using namespace Clipper2Lib;
             Paths64 openings = PolyTreeToPaths64(drawer.resolved_tree);
             Paths64 outline;
@@ -1342,13 +1431,12 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
                 // resolve outline layer with fine arc tessellation to get clean board shape
                 gerber_3d::gpu_3d_drawer outline_drawer;
                 outline_drawer.init();
-                outline_drawer.tesselation_quality = settings.tesselation_quality;
+                outline_drawer.tesselation_quality = quality;
                 outline_drawer.set_gerber(&outline_layer->file);
                 // take only outer contours (top-level children), not holes
                 for(auto const &child : outline_drawer.resolved_tree) {
                     outline.push_back(child->Polygon());
                 }
-                outline_drawer.release();
             } else {
                 int64_t S = gerber_3d::gpu_3d_drawer::CLIPPER_SCALE;
                 outline.push_back({
@@ -1366,12 +1454,7 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
         }
         drawer.extrude(0.035);
         drawer.export_stl(filepath.string());
-        drawer.release();
         LOG_INFO("Completed export to {}", filepath.string());
-        if(outline_layer != nullptr) {
-            outline_layer->job_count.fetch_sub(1);
-        }
-        l->job_count.fetch_sub(1);
     });
 }
 
@@ -1544,18 +1627,38 @@ void gerber_explorer::ui()
                 fit_to_viewport();
             }
             ImGui::SameLine();
-            if(ImGui::Button("X " MATSYM_swap_horiz)) {
-                settings.flip_x = !settings.flip_x;
-            }
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Flip X");
+            {
+                bool const flip_x_pushed = settings.flip_x;
+                if(flip_x_pushed) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.5f, 0.8f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.6f, 0.9f, 1.0f));
+                }
+                if(ImGui::Button("X " MATSYM_swap_horiz)) {
+                    settings.flip_x = !settings.flip_x;
+                }
+                if(flip_x_pushed) {
+                    ImGui::PopStyleColor(2);
+                }
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    ImGui::SetItemTooltip("Flip X");
+                }
             }
             ImGui::SameLine();
-            if(ImGui::Button("Y " MATSYM_swap_vert)) {
-                settings.flip_y = !settings.flip_y;
-            }
-            if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Flip Y");
+            {
+                bool const flip_y_pushed = settings.flip_y;
+                if(flip_y_pushed) {
+                    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.3f, 0.5f, 0.8f, 1.0f));
+                    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.4f, 0.6f, 0.9f, 1.0f));
+                }
+                if(ImGui::Button("Y " MATSYM_swap_vert)) {
+                    settings.flip_y = !settings.flip_y;
+                }
+                if(flip_y_pushed) {
+                    ImGui::PopStyleColor(2);
+                }
+                if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+                    ImGui::SetItemTooltip("Flip Y");
+                }
             }
             ImGui::SameLine();
             ImGui::AlignTextToFramePadding();
@@ -1734,9 +1837,9 @@ void gerber_explorer::ui()
         if(item_to_delete) {
             set_active_entity(nullptr);
             select_layer(nullptr);
-            if(item_to_delete->job_count.load() == 0) {
+            if(item_to_delete->job_count.load(std::memory_order_acquire) == 0) {
                 layers.erase(std::remove(layers.begin(), layers.end(), item_to_delete), layers.end());
-                delete item_to_delete;
+                destroy_layer(item_to_delete);
             } else {
                 item_to_delete->marked_for_deletion = true;
             }
@@ -1873,21 +1976,17 @@ void gerber_explorer::set_outline_layer(gerber_layer *new_outline_layer)
         if(l->is_outline_layer && l != new_outline_layer) {
             l->is_outline_layer = false;
             l->got_mask = false;
-            l->drawer->got_mask = false;
+            if(l->drawer != nullptr) {
+                l->drawer->got_mask = false;
+                l->drawer->mask.release();
+            }
             l->gpu_resources.ready = false;
-            l->drawer->mask.release();
         }
     }
     if(new_outline_layer != nullptr) {
         new_outline_layer->is_outline_layer = true;
-        pool.add_job(job_type_create_mask, [new_outline_layer](std::stop_token st) {
-            new_outline_layer->job_count.fetch_add(1);
-            if(!st.stop_requested()) {
-                new_outline_layer->drawer->create_mask();
-                new_outline_layer->gpu_resources.ready = false;    // force GPU recreation with mask
-            }
-            new_outline_layer->job_count.fetch_sub(1);
-        });
+        // Build the mask safely in the idle drawer and swap on the main thread
+        tesselate_layer(new_outline_layer, tesselation_options_force_outline, 0);
     }
 }
 
@@ -1932,9 +2031,9 @@ void gerber_explorer::on_render()
     }
 
     // delete layers whose jobs have finished
-    layers.remove_if([](gerber_layer *l) {
-        if(l->marked_for_deletion && l->job_count.load() == 0) {
-            delete l;
+    layers.remove_if([this](gerber_layer *l) {
+        if(l->marked_for_deletion && l->job_count.load(std::memory_order_acquire) == 0) {
+            destroy_layer(l);
             return true;
         }
         return false;
@@ -2050,18 +2149,30 @@ void gerber_explorer::on_render()
 
     // --- explicit retesselation (quality slider changed) ---
     if(retesselate) {
-        retesselate = false;
         pool.abort_jobs(job_type_tesselate);
-        // busy-wait for explicit changes (user expects immediate result)
-        while(pool.get_info().active != 0) {}
-        double ppwu = settings.dynamic_tesselation ? std::min(scale.x, scale.y) : 0;
-        for(auto l : layers) {
-            if(l->marked_for_deletion) continue;
-            auto options = l->is_outline_layer ? tesselation_options_force_outline : tesselation_options_none;
-            tesselate_layer(l, options, ppwu);
+        bool any_busy = false;
+        {
+            std::lock_guard l(layer_drawer_mutex);
+            for(auto *layer : layers) {
+                if(!layer->marked_for_deletion && layer->retesselating) {
+                    any_busy = true;
+                    break;
+                }
+            }
         }
-        last_tess_ppwu = ppwu;
-        dynamic_tess_pending = false;
+        if(!any_busy) {
+            retesselate = false;
+            double ppwu = settings.dynamic_tesselation ? std::min(scale.x, scale.y) : 0;
+            for(auto l : layers) {
+                if(l->marked_for_deletion) continue;
+                auto options = l->is_outline_layer ? tesselation_options_force_outline : tesselation_options_none;
+                tesselate_layer(l, options, ppwu);
+            }
+            last_tess_ppwu = ppwu;
+            dynamic_tess_pending = false;
+        } else {
+            set_active();
+        }
     }
 
     // --- dynamic retesselation (zoom-driven) ---
@@ -2139,6 +2250,19 @@ void gerber_explorer::on_render()
             layer->drawer = &layer->drawers[layer->current_drawer];
             layer->got_mask = layer->drawer->got_mask;
             if(layer->drawer != old_drawer) {
+                if(layer == selected_layer && active_entity != nullptr) {
+                    int active_id = active_entity->entity_id();
+                    active_entity = nullptr;
+                    for(auto &e : layer->drawer->entities) {
+                        if(e.entity_id() == active_id) {
+                            active_entity = &e;
+                            break;
+                        }
+                    }
+                    if(active_entity == nullptr) {
+                        active_entity_info.clear();
+                    }
+                }
                 layer->gpu_resources.ready = false;
             }
         }

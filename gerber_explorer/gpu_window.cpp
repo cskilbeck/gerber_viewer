@@ -292,13 +292,25 @@ void gpu_window::on_frame()
 
 bool gpu_window::update()
 {
+    if(should_close) {
+        on_closed();
+        if(window != nullptr) {
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
+        SDL_Quit();
+        return false;
+    }
+
     if(is_idle()) {
         SDL_WaitEvent(nullptr);
     }
 
     SDL_Event event;
     while(SDL_PollEvent(&event)) {
-        ImGui_ImplSDL3_ProcessEvent(&event);
+        if(imgui_backends_initialized) {
+            ImGui_ImplSDL3_ProcessEvent(&event);
+        }
 
         switch(event.type) {
 
@@ -405,7 +417,10 @@ bool gpu_window::update()
 
     if(should_close) {
         on_closed();
-        SDL_DestroyWindow(window);
+        if(window != nullptr) {
+            SDL_DestroyWindow(window);
+            window = nullptr;
+        }
         SDL_Quit();
         return false;
     }
@@ -420,7 +435,12 @@ bool gpu_window::update()
 
 void gpu_window::on_closed()
 {
-    ImGui_ImplSDLGPU3_Shutdown();
-    ImGui_ImplSDL3_Shutdown();
-    ImGui::DestroyContext();
+    if(imgui_backends_initialized) {
+        ImGui_ImplSDLGPU3_Shutdown();
+        ImGui_ImplSDL3_Shutdown();
+        imgui_backends_initialized = false;
+    }
+    if(ImGui::GetCurrentContext() != nullptr) {
+        ImGui::DestroyContext();
+    }
 }

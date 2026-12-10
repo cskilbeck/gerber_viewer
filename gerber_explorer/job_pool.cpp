@@ -6,14 +6,24 @@
 
 job_pool::~job_pool()
 {
-    cv.notify_all();
+    shut_down();
 }
 
 //////////////////////////////////////////////////////////////////////
 
 void job_pool::shut_down()
 {
-    abort_jobs(0xffffffff);
+    {
+        std::lock_guard lock(queue_mutex);
+        shutting_down = true;
+        for(auto &item : tasks) {
+            item.stop_src.request_stop();
+        }
+        tasks.clear();
+        for(auto *active_job : active_jobs) {
+            active_job->stop_src.request_stop();
+        }
+    }
 
     for(auto &w : workers) {
         w.get_stop_source().request_stop();
@@ -27,6 +37,14 @@ void job_pool::shut_down()
 
 void job_pool::start_workers(size_t thread_count)
 {
+    if(thread_count == 0) {
+        unsigned int hw = std::thread::hardware_concurrency();
+        thread_count = hw > 1 ? hw - 1 : 1;
+    }
+    {
+        std::lock_guard lock(queue_mutex);
+        shutting_down = false;
+    }
     for(size_t i = 0; i < thread_count; ++i) {
         workers.emplace_back([this](std::stop_token stoken) { worker_loop(stoken); });
     }
@@ -91,21 +109,30 @@ void job_pool::worker_loop(std::stop_token pool_stoken)
         {
             std::unique_lock lock(queue_mutex);
 
-            // Wait until task available OR stop requested
-            if(!cv.wait(lock, pool_stoken, [this] { return !tasks.empty(); })) {
+            // Wait until task available OR stop/shutdown requested
+            if(!cv.wait(lock, pool_stoken, [this] { return shutting_down || !tasks.empty(); })) {
                 return;    // Stop requested
+            }
+            if(shutting_down || pool_stoken.stop_requested() || tasks.empty()) {
+                return;
             }
 
             // Move the job to a shared_ptr to keep it alive and trackable
             current_job = std::make_shared<job_item>(std::move(tasks.front()));
             tasks.pop_front();
 
-            // Store the shared_ptr so abort_jobs can find it
+            // Store the raw pointer so abort_jobs can find it
             active_jobs.insert(current_job.get());
         }
 
-        if(current_job->work) {
-            current_job->work(current_job->stop_src.get_token());
+        try {
+            if(current_job->work) {
+                current_job->work(current_job->stop_src.get_token());
+            }
+        } catch(std::exception const &e) {
+            LOG_ERROR("Unhandled exception in worker job: {}", e.what());
+        } catch(...) {
+            LOG_ERROR("Unhandled unknown exception in worker job");
         }
 
         {

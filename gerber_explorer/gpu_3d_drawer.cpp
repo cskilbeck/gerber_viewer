@@ -124,36 +124,29 @@ namespace gerber_3d
                 double end = element.arc.end_degrees;
                 double arc_span = fabs(end - start);
 
-                // compute step size from deviation limit: sagitta = r * (1 - cos(theta/2))
-                // solve for theta: theta = 2 * acos(1 - deviation / r)
-                double arc_degrees;
-                double r = element.arc.radius;
-                if(r > max_deviation) {
-                    arc_degrees = 2.0 * rad_2_deg(acos(1.0 - max_deviation / r));
+                if(arc_span <= 0.0) {
+                    add_arc_point(element, start);
                 } else {
-                    arc_degrees = arc_span;
-                }
-
-                // ensure at least one interim point
-                if(arc_degrees > arc_span * 0.5) {
-                    arc_degrees = arc_span * 0.5;
-                }
-
-                double final_angle = end;
-
-                if(start < end) {
-                    for(double t = start; t < end; t += arc_degrees) {
-                        add_arc_point(element, t);
-                        final_angle = t;
+                    // compute step size from deviation limit: sagitta = r * (1 - cos(theta/2))
+                    // solve for theta: theta = 2 * acos(1 - deviation / r)
+                    double arc_degrees = arc_span;
+                    double r = fabs(element.arc.radius);
+                    if(r > max_deviation && max_deviation > 0.0) {
+                        double cos_val = std::clamp(1.0 - max_deviation / r, -1.0, 1.0);
+                        arc_degrees = 2.0 * rad_2_deg(acos(cos_val));
                     }
-                } else {
-                    for(double t = start; t > end; t -= arc_degrees) {
-                        add_arc_point(element, t);
-                        final_angle = t;
+
+                    int constexpr max_arc_steps = 4096;
+                    int steps = 2;
+                    if(arc_degrees > 0.0 && std::isfinite(arc_degrees)) {
+                        double raw_steps = std::ceil(arc_span / arc_degrees);
+                        steps = static_cast<int>(std::clamp(raw_steps, 2.0, static_cast<double>(max_arc_steps)));
                     }
-                }
-                if(final_angle != end) {
-                    add_arc_point(element, end);
+
+                    for(int i = 0; i <= steps; ++i) {
+                        double t = start + (end - start) * (static_cast<double>(i) / steps);
+                        add_arc_point(element, t);
+                    }
                 }
             } break;
             }
@@ -166,6 +159,10 @@ namespace gerber_3d
         // remove duplicate closing point
         if(temp_points.back().x == temp_points.front().x && temp_points.back().y == temp_points.front().y) {
             temp_points.pop_back();
+        }
+
+        if(temp_points.size() < 3) {
+            return ok;
         }
 
         // force counter clockwise ordering
@@ -354,8 +351,9 @@ namespace gerber_3d
 
         tessDeleteTess(tess);
 
-        // side walls
-        auto add_side_walls = [&](Clipper2Lib::Path64 const &contour, bool is_hole) {
+        // side walls (outer contours wind CCW and holes wind CW, so in both cases
+        // solid material is to the left of contour[i] -> contour[j] and outward normal is to the right)
+        auto add_side_walls = [&](Clipper2Lib::Path64 const &contour) {
             size_t n = contour.size();
             for(size_t i = 0; i < n; i++) {
                 size_t j = (i + 1) % n;
@@ -370,29 +368,18 @@ namespace gerber_3d
                 mesh_vertices.push_back({ x1, y1, z_top });    // 2
                 mesh_vertices.push_back({ x0, y0, z_top });    // 3
 
-                if(is_hole) {
-                    // hole contours wind clockwise, so walls face inward
-                    mesh_indices.push_back(base + 0);
-                    mesh_indices.push_back(base + 2);
-                    mesh_indices.push_back(base + 1);
-                    mesh_indices.push_back(base + 0);
-                    mesh_indices.push_back(base + 3);
-                    mesh_indices.push_back(base + 2);
-                } else {
-                    // outer contours wind counter-clockwise, walls face outward
-                    mesh_indices.push_back(base + 0);
-                    mesh_indices.push_back(base + 1);
-                    mesh_indices.push_back(base + 2);
-                    mesh_indices.push_back(base + 0);
-                    mesh_indices.push_back(base + 2);
-                    mesh_indices.push_back(base + 3);
-                }
+                mesh_indices.push_back(base + 0);
+                mesh_indices.push_back(base + 1);
+                mesh_indices.push_back(base + 2);
+                mesh_indices.push_back(base + 0);
+                mesh_indices.push_back(base + 2);
+                mesh_indices.push_back(base + 3);
             }
         };
 
-        add_side_walls(outer_node.Polygon(), false);
+        add_side_walls(outer_node.Polygon());
         for(auto const &hole_child : outer_node) {
-            add_side_walls(hole_child->Polygon(), true);
+            add_side_walls(hole_child->Polygon());
         }
     }
 
@@ -438,21 +425,24 @@ namespace gerber_3d
             void build(Clipper2Lib::Paths64 const &paths, double max_query_dist)
             {
                 query_radius = max_query_dist;
-                if(query_radius <= 0) return;
+                if(query_radius <= 0 || paths.empty()) return;
 
+                bool has_points = false;
                 int64_t lo_x = INT64_MAX, lo_y = INT64_MAX;
                 int64_t hi_x = INT64_MIN, hi_y = INT64_MIN;
                 for(auto const &path : paths) {
                     for(auto const &pt : path) {
+                        has_points = true;
                         if(pt.x < lo_x) lo_x = pt.x;
                         if(pt.y < lo_y) lo_y = pt.y;
                         if(pt.x > hi_x) hi_x = pt.x;
                         if(pt.y > hi_y) hi_y = pt.y;
                     }
                 }
+                if(!has_points) return;
 
-                double span_x = static_cast<double>(hi_x - lo_x);
-                double span_y = static_cast<double>(hi_y - lo_y);
+                double span_x = static_cast<double>(hi_x) - static_cast<double>(lo_x);
+                double span_y = static_cast<double>(hi_y) - static_cast<double>(lo_y);
                 double max_span = std::max(span_x, span_y);
                 if(max_span <= 0) return;
 
@@ -472,10 +462,10 @@ namespace gerber_3d
                         size_t j = (i + 1) % n;
                         segment seg{ path[i].x, path[i].y, path[j].x, path[j].y };
 
-                        int gx0 = static_cast<int>((std::min(seg.ax, seg.bx) - origin_x) / cell_size);
-                        int gy0 = static_cast<int>((std::min(seg.ay, seg.by) - origin_y) / cell_size);
-                        int gx1 = static_cast<int>((std::max(seg.ax, seg.bx) - origin_x) / cell_size);
-                        int gy1 = static_cast<int>((std::max(seg.ay, seg.by) - origin_y) / cell_size);
+                        int gx0 = static_cast<int>(std::floor(static_cast<double>(std::min(seg.ax, seg.bx) - origin_x) / cell_size));
+                        int gy0 = static_cast<int>(std::floor(static_cast<double>(std::min(seg.ay, seg.by) - origin_y) / cell_size));
+                        int gx1 = static_cast<int>(std::floor(static_cast<double>(std::max(seg.ax, seg.bx) - origin_x) / cell_size));
+                        int gy1 = static_cast<int>(std::floor(static_cast<double>(std::max(seg.ay, seg.by) - origin_y) / cell_size));
 
                         gx0 = std::max(0, gx0);
                         gy0 = std::max(0, gy0);
@@ -493,8 +483,11 @@ namespace gerber_3d
 
             double min_distance(int64_t px, int64_t py) const
             {
-                int gx = static_cast<int>((px - origin_x) / cell_size);
-                int gy = static_cast<int>((py - origin_y) / cell_size);
+                if(cell_size <= 0.0 || nx <= 0 || ny <= 0) {
+                    return query_radius * 2.0;
+                }
+                int gx = static_cast<int>(std::floor((static_cast<double>(px) - static_cast<double>(origin_x)) / cell_size));
+                int gy = static_cast<int>(std::floor((static_cast<double>(py) - static_cast<double>(origin_y)) / cell_size));
 
                 double best_sq = query_radius * query_radius * 4;
 
@@ -648,8 +641,8 @@ namespace gerber_3d
 
                     tessDeleteTess(tess);
 
-                    // side walls with per-vertex Z
-                    auto add_side_walls = [&](Path64 const &contour, bool is_hole) {
+                    // side walls with per-vertex Z (outer CCW and hole CW both place solid on the left)
+                    auto add_side_walls = [&](Path64 const &contour) {
                         size_t n = contour.size();
                         for(size_t i = 0; i < n; i++) {
                             size_t j = (i + 1) % n;
@@ -667,27 +660,18 @@ namespace gerber_3d
                             mesh_vertices.push_back({ x1, y1, lerp(z_top_on, z_top_off, t1) });
                             mesh_vertices.push_back({ x0, y0, lerp(z_top_on, z_top_off, t0) });
 
-                            if(is_hole) {
-                                mesh_indices.push_back(base + 0);
-                                mesh_indices.push_back(base + 2);
-                                mesh_indices.push_back(base + 1);
-                                mesh_indices.push_back(base + 0);
-                                mesh_indices.push_back(base + 3);
-                                mesh_indices.push_back(base + 2);
-                            } else {
-                                mesh_indices.push_back(base + 0);
-                                mesh_indices.push_back(base + 1);
-                                mesh_indices.push_back(base + 2);
-                                mesh_indices.push_back(base + 0);
-                                mesh_indices.push_back(base + 2);
-                                mesh_indices.push_back(base + 3);
-                            }
+                            mesh_indices.push_back(base + 0);
+                            mesh_indices.push_back(base + 1);
+                            mesh_indices.push_back(base + 2);
+                            mesh_indices.push_back(base + 0);
+                            mesh_indices.push_back(base + 2);
+                            mesh_indices.push_back(base + 3);
                         }
                     };
 
-                    add_side_walls(outer_child->Polygon(), false);
+                    add_side_walls(outer_child->Polygon());
                     for(auto const &hole_child : *outer_child) {
-                        add_side_walls(hole_child->Polygon(), true);
+                        add_side_walls(hole_child->Polygon());
                     }
                 }
 

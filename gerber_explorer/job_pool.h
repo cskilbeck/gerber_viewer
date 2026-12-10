@@ -82,7 +82,7 @@ struct job_pool
 
     ~job_pool();
 
-    void start_workers(size_t thread_count = std::thread::hardware_concurrency() - 1);
+    void start_workers(size_t thread_count = 0);
 
     pool_info get_info();
 
@@ -98,6 +98,9 @@ struct job_pool
     {
         {
             std::lock_guard lock(queue_mutex);
+            if(shutting_down) {
+                return;
+            }
             tasks.push_back({ task_wrapper(std::forward<F>(func)), flags, std::stop_source{} });
         }
         cv.notify_one();
@@ -105,9 +108,10 @@ struct job_pool
 
     //////////////////////////////////////////////////////////////////////
 
-    std::vector<std::jthread> workers;
     std::deque<job_item> tasks;
     std::unordered_set<job_item *> active_jobs;
     std::mutex queue_mutex;
     std::condition_variable_any cv;
+    bool shutting_down{ false };
+    std::vector<std::jthread> workers;    // declared last so workers join before mutex/cv/tasks are destroyed
 };

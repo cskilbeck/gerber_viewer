@@ -577,7 +577,7 @@ namespace gerber_lib
             return vcut;
         }
         // "l###" is inner layer
-        if(name[0] == 'l') {
+        if(!name.empty() && name[0] == 'l') {
             auto n = get_uint(std::string_view(name).substr(1));
             if(n.has_value()) {
                 return (type_t)((int)copper_inner + n.value());
@@ -1832,6 +1832,7 @@ namespace gerber_lib
             CHECK(aperture->execute_aperture_macro(unit_scale));
             break;
         case aperture_type_circle:
+            FAIL_IF(aperture->parameters.size() < 1, error_bad_parameter_count);
             aperture->parameters[0] *= unit_scale;
             if(aperture->parameters.size() > 1) {
                 aperture->parameters[1] *= unit_scale;
@@ -1839,6 +1840,7 @@ namespace gerber_lib
             break;
         case aperture_type_oval:
         case aperture_type_rectangle:
+            FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
             aperture->parameters[0] *= unit_scale;
             aperture->parameters[1] *= unit_scale;
             if(aperture->parameters.size() > 2) {
@@ -1846,6 +1848,7 @@ namespace gerber_lib
             }
             break;
         case aperture_type_polygon:
+            FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
             aperture->parameters[0] *= unit_scale;
             if(aperture->parameters.size() > 3) {
                 aperture->parameters[3] *= unit_scale;
@@ -1967,8 +1970,16 @@ namespace gerber_lib
         } break;
 
         case aperture_type_macro_outline: {
-            size_t num_points = static_cast<size_t>(macro.parameters[outline_number_of_points]);
-            vec2d offset{ macro.parameters[outline_first_x], macro.parameters[outline_first_x] };
+            FAIL_IF(macro.parameters.size() < outline_num_parameters, error_bad_parameter_count);
+            double raw_points = macro.parameters[outline_number_of_points];
+            if(!std::isfinite(raw_points) || raw_points < 1.0) {
+                return error_bad_outline_points_data;
+            }
+            size_t num_points = static_cast<size_t>(raw_points);
+            if(num_points * 2 + outline_rotation >= macro.parameters.size()) {
+                return error_bad_outline_points_data;
+            }
+            vec2d offset{ macro.parameters[outline_first_x], macro.parameters[outline_first_y] };
             double rotation = macro.parameters[num_points * 2 + outline_rotation];
             matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, offset));
             apm = matrix::multiply(apm, matrix::translate(net->end));
@@ -2275,6 +2286,10 @@ namespace gerber_lib
                 } break;
 
                 case interpolation_region_end: {
+                    if(!state.is_region_fill || state.region_start_node == nullptr) {
+                        LOG_ERROR("G37 region end without matching G36 region start");
+                        return error_invalid_code;
+                    }
                     state.region_start_node->bounding_box = bounding_box;    // Save the calculated bounding box to the start node.
                     state.region_start_node->num_region_points = region_points;
                     state.region_start_node = nullptr;
@@ -2451,10 +2466,10 @@ namespace gerber_lib
 
                             vec2d ap_size{};
 
-                            if(a != nullptr) {
+                            if(a != nullptr && !a->parameters.empty()) {
                                 ap_size.x = a->parameters[0];
                                 ap_size.y = ap_size.x;
-                                if(a->aperture_type == aperture_type_rectangle || a->aperture_type == aperture_type_oval) {
+                                if((a->aperture_type == aperture_type_rectangle || a->aperture_type == aperture_type_oval) && a->parameters.size() >= 2) {
                                     ap_size.y = a->parameters[1];
                                 }
                             }
@@ -2629,10 +2644,12 @@ namespace gerber_lib
                 std::vector<vec2d> points;
                 CHECK(get_aperture_points(*m, net, points));
                 std::vector<gerber_draw_element> e;
-                for(size_t i = 0; i < points.size() - 1; ++i) {
+                for(size_t i = 0; i + 1 < points.size(); ++i) {
                     e.emplace_back(points[i], points[i + 1]);
                 }
-                CHECK(drawer.fill_elements(e.data(), e.size(), polarity_dark, net));
+                if(!e.empty()) {
+                    CHECK(drawer.fill_elements(e.data(), e.size(), polarity_dark, net));
+                }
                 break;
             }
 
@@ -2754,6 +2771,7 @@ namespace gerber_lib
 
     gerber_error_code gerber_file::draw_linear_rectangle(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture const *aperture) const
     {
+        FAIL_IF(aperture == nullptr || aperture->parameters.size() < 2, error_bad_parameter_count);
         double w = aperture->parameters[0] / 2;
         double h = aperture->parameters[1] / 2;
         vec2d size{ w, h };
@@ -3166,7 +3184,7 @@ namespace gerber_lib
                         case aperture_type_circle: {
 
                             if(!should_hide(hide_element_circles)) {
-                                // FAIL_IF(aperture->parameters.size() < 3, error_bad_parameter_count);
+                                FAIL_IF(aperture->parameters.size() < 1, error_bad_parameter_count);
                                 double radius = static_cast<float>(aperture->parameters[0]) / 2;
                                 CHECK(draw_circle(drawer, net, net->end, radius));
                                 // DrawAperatureHole(path, p1, p2);
@@ -3176,7 +3194,7 @@ namespace gerber_lib
                         case aperture_type_rectangle: {
 
                             if(!should_hide(hide_element_rectangles)) {
-                                // FAIL_IF(aperture->parameters.size() < 4, error_bad_parameter_count);
+                                FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
                                 double p0 = static_cast<float>(aperture->parameters[0]);
                                 double p1 = static_cast<float>(aperture->parameters[1]);
                                 rect aperture_rect(-(p0 / 2), -(p1 / 2), p0 / 2, p1 / 2);
@@ -3189,7 +3207,7 @@ namespace gerber_lib
                         case aperture_type_oval: {
 
                             if(!should_hide(hide_element_ovals)) {
-                                // FAIL_IF(aperture->parameters.size() < 4, error_bad_parameter_count);
+                                FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
                                 double w = static_cast<float>(aperture->parameters[0]);
                                 double h = static_cast<float>(aperture->parameters[1]);
                                 CHECK(draw_capsule(drawer, net, w, h));

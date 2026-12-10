@@ -3,6 +3,7 @@
 #include <format>
 #include <stack>
 #include <map>
+#include <memory>
 #include <cmath>
 #include <limits>
 
@@ -353,6 +354,10 @@ namespace gerber_lib
     {
         LOG_CONTEXT("execute_aperture_macro", info);
 
+        if(aperture_macro == nullptr) {
+            return error_internal_bad_pointer;
+        }
+
         LOG_DEBUG("Execute aperture macro \"{}\"", aperture_macro->name);
 
         int num_of_parameters{ 0 };
@@ -478,13 +483,22 @@ namespace gerber_lib
                     }
                     break;
 
-                case 4:
+                case 4: {
                     type = aperture_type_macro_outline;
-                    num_of_parameters = (static_cast<int>(macro_stack[1]) + 1llu) * 2 + 3;
-                    if(num_of_parameters < 0 || num_of_parameters >= std::numeric_limits<int>::max() / 4) {
+                    if(macro_stack.size() < 2 || !std::isfinite(macro_stack[1]) || macro_stack[1] < 1.0 || macro_stack[1] > 65536.0) {
                         return error_bad_parameter_count;
                     }
-                    break;
+                    int64_t num_verts = static_cast<int64_t>(macro_stack[1]);
+                    int64_t with_closing = (num_verts + 1) * 2 + 3;
+                    int64_t without_closing = num_verts * 2 + 3;
+                    if(static_cast<size_t>(with_closing) == macro_stack.size()) {
+                        num_of_parameters = static_cast<int>(with_closing);
+                    } else if(static_cast<size_t>(without_closing) == macro_stack.size()) {
+                        num_of_parameters = static_cast<int>(without_closing);
+                    } else {
+                        return error_bad_parameter_count;
+                    }
+                } break;
 
                 case 5:
                     type = aperture_type_macro_polygon;
@@ -531,7 +545,7 @@ namespace gerber_lib
 
                 if(type != aperture_type_none) {
 
-                    gerber_macro_parameters *macro = new gerber_macro_parameters();
+                    auto macro = std::make_unique<gerber_macro_parameters>();
 
                     macro->aperture_type = type;
                     macro->parameters.resize(num_of_parameters);
@@ -559,20 +573,23 @@ namespace gerber_lib
                         int required_with = num_points * 2 + outline_num_parameters;
                         int required_without = required_with - 2;
 
-                        if(num_params != required_with && num_params != required_without) {
+                        if(num_points < 1 || (num_params != required_with && num_params != required_without)) {
                             LOG_ERROR("Bad point count for outline");
                             return error_bad_outline_points_data;
                         }
 
-                        // does it have the extra point?
+                        // does it have the extra closing point?
                         if(num_params == required_with) {
                             num_points += 1;
-                        }
-                        // if it doesn't have the extra point, add it (pushing rotation to the end)
-                        if(num_params == required_without) {
-                            int last_x = num_points * 2 + outline_rotation;
-                            double rotation = macro->parameters[last_x];
+                        } else {
+                            // if it doesn't have the closing point, duplicate the first point before rotation
+                            double rotation = macro->parameters.back();
+                            double first_x = macro->parameters[outline_first_x];
+                            double first_y = macro->parameters[outline_first_y];
+                            macro->parameters.back() = first_x;
+                            macro->parameters.push_back(first_y);
                             macro->parameters.push_back(rotation);
+                            num_points += 1;
                         }
                         for(int i=0; i<num_points; ++i) {
                             macro->parameters[i*2 + outline_first_x] *= scale;
@@ -636,11 +653,12 @@ namespace gerber_lib
 
                     clear_operator_used = fabs(exposure) < 0.01;
 
-                    macro_parameters_list.push_back(macro);
+                    gerber_macro_parameters *macro_ptr = macro.release();
+                    macro_parameters_list.push_back(macro_ptr);
 
-                    LOG_VERBOSE("MACRO: {}", macro->aperture_type);
+                    LOG_VERBOSE("MACRO: {}", macro_ptr->aperture_type);
                     int index = 1;
-                    for(auto const &v : macro->parameters) {
+                    for(auto const &v : macro_ptr->parameters) {
                         LOG_VERBOSE("${}={}", index, v);
                         index += 1;
                     }
@@ -667,12 +685,21 @@ namespace gerber_lib
             return "None";
         }
         case aperture_type_circle: {
-            return std::format("Circle, radius {:g}{}", parameters[0] / scale, units);
+            if(parameters.empty()) {
+                return "Circle";
+            }
+            return std::format("Circle, diameter {:g}{}", parameters[0] / scale, units);
         }
         case aperture_type_rectangle: {
+            if(parameters.size() < 2) {
+                return "Rect";
+            }
             return std::format("Rect, {:g}x{:g}{}", parameters[0] / scale, parameters[1] / scale, units);
         }
         case aperture_type_oval: {
+            if(parameters.size() < 2) {
+                return "Oval";
+            }
             return std::format("Oval, {:g}x{:g}{}", parameters[0] / scale, parameters[1] / scale, units);
         }
         case aperture_type_polygon: {

@@ -75,13 +75,13 @@ namespace gerber_lib
         static constexpr int max_num_apertures = 9999;
 
         std::string filename;
-        layer::type_t layer_type;
+        layer::type_t layer_type{ layer::unknown };
 
         double image_scale_a{ 1.0 };
         double image_scale_b{ 1.0 };
         double image_rotation{ 0.0 };
 
-        matrix aperture_matrix;
+        matrix aperture_matrix{ matrix::identity() };
 
         bool knockout_measure{ false };
         vec2d knockout_limit_min{};
@@ -157,6 +157,8 @@ namespace gerber_lib
         void update_knockout_measurements();
 
         gerber_file() = default;
+        gerber_file(gerber_file const &) = delete;
+        gerber_file &operator=(gerber_file const &) = delete;
 
         ~gerber_file()
         {

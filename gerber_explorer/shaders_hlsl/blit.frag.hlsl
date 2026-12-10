@@ -7,8 +7,13 @@ cbuffer Uniforms : register(b0, space3)
     float4 other_color;
 };
 
+#ifdef __spirv__
+[[vk::combinedImageSampler]] Texture2D<float4> cover_texture : register(t0, space2);
+[[vk::combinedImageSampler]] SamplerState cover_sampler : register(s0, space2);
+#else
 Texture2D<float4> cover_texture : register(t0, space2);
 SamplerState cover_sampler : register(s0, space2);
+#endif
 
 struct PSInput
 {

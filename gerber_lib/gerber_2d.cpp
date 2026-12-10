@@ -63,10 +63,9 @@ namespace gerber_lib
 
     matrix matrix::rotate_around(double angle_degrees, vec2d const &pos)
     {
-        matrix m;
-        m = translate({ -pos.x, -pos.y });
-        m = multiply(rotate(angle_degrees), m);
-        m = multiply(translate(pos), m);
+        matrix m = translate({ -pos.x, -pos.y });
+        m = multiply(m, rotate(angle_degrees));
+        m = multiply(m, translate(pos));
         return m;
     }
 
@@ -77,11 +76,11 @@ namespace gerber_lib
         double det = m.A * m.D - m.B * m.C;
 
         // Check for singular matrix
-        if(det == 0) {
+        if(!std::isfinite(det) || fabs(det) < 1e-12) {
             return identity();
         }
 
-        return matrix(m.D / det, -m.B / det, -m.C / det, m.A / det, (m.B * m.Y - m.D * m.X) / det, (m.C * m.X - m.A * m.Y) / det);
+        return matrix(m.D / det, -m.B / det, -m.C / det, m.A / det, (m.C * m.Y - m.D * m.X) / det, (m.B * m.X - m.A * m.Y) / det);
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -118,6 +117,7 @@ namespace gerber_lib
     rect get_arc_extents(vec2d const &center, double radius, double start_degrees, double end_degrees)
     {
         rect extent;
+        radius = fabs(radius);
 
         // if it's a full circle, the extent is just a box with 2*radius sides
         if(fabs(end_degrees - start_degrees) >= 360) {
@@ -125,6 +125,10 @@ namespace gerber_lib
             extent.min_pos = center.subtract(r);
             extent.max_pos = center.add(r);
         } else {
+            // Normalize to CCW sweep [start_degrees, end_degrees]
+            if(start_degrees > end_degrees) {
+                std::swap(start_degrees, end_degrees);
+            }
 
             // get the endpoints of the arc
             auto arc_point = [&center, radius](double d) {

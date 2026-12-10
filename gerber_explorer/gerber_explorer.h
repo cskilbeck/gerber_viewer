@@ -70,7 +70,7 @@ struct gerber_layer
     bool marked_for_deletion{false};
     bool retesselating{false};    // protected by gerber_explorer::layer_drawer_mutex
 
-    int index;
+    int index{ 0 };
     bool visible{ true };
     bool invert{ false };
     bool selected{ false };
@@ -238,7 +238,7 @@ struct gerber_explorer : gpu_window
 
     // active entity admin
     std::vector<int> active_entities;
-    int active_entity_index;
+    int active_entity_index{ 0 };
     gerber::tesselator_entity *active_entity{ nullptr };
     std::vector<std::string> active_entity_info{};
 
@@ -305,7 +305,9 @@ struct gerber_explorer : gpu_window
 
     void add_gerber(settings::layer_t const &layer);
 
-    void load_gerber(settings::layer_t const &layer_to_load);
+    void load_gerber(settings::layer_t const &layer_to_load, std::stop_token st);
+
+    void destroy_layer(gerber_layer *l);
 
     void file_open();
 

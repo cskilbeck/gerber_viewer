@@ -65,9 +65,11 @@ namespace gerber_lib
         std::vector<gerber_net_state *> net_states;
 
         gerber_image_info info;
-        gerber_file *gerber;
+        gerber_file *gerber{ nullptr };
 
         gerber_image() = default;
+        gerber_image(gerber_image const &) = delete;
+        gerber_image &operator=(gerber_image const &) = delete;
 
         void cleanup();
 

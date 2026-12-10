@@ -8,9 +8,9 @@ struct gpu_window
 {
     struct window_state_t
     {
-        int x, y;
-        int width, height;
-        bool isMaximized;
+        int x{}, y{};
+        int width{}, height{};
+        bool isMaximized{};
     };
 
     gpu_window() = default;
@@ -88,10 +88,11 @@ struct gpu_window
     void *get_native_window_handle() const;
 
     SDL_Window *window{};
-    window_state_t window_state;
+    window_state_t window_state{};
     bool window_focused{false};
     bool should_close{false};
     bool init_complete{false};
+    bool imgui_backends_initialized{false};
     float saved_cursor_x{};
     float saved_cursor_y{};
     float relative_mouse_x{};
