@@ -4,10 +4,6 @@ Based on GerbV originally. This is a work in progress.
 
 ![](screenshot.png "screenshot")
 
-## TODO
-
-There's a lot left to do.
-
 ## Build Instructions
 
 ### Install CMake and Ninja
