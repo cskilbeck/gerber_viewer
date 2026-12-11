@@ -211,9 +211,10 @@ struct gerber_explorer : gpu_window
     gpu::pipelines gpu_pipelines{};
     gpu::render_target gpu_render_target{};
     gpu::drawlist gpu_overlay{};
-    SDL_GPUBuffer *gpu_quad_vbo{};           // 4-vertex quad for instanced line rendering
-    SDL_GPUBuffer *gpu_overlay_vbo{};        // dynamic overlay vertex buffer
-    int gpu_current_msaa{};                  // track current MSAA to detect changes
+    SDL_GPUBuffer *gpu_quad_vbo{};                  // 4-vertex quad for instanced line rendering
+    SDL_GPUBuffer *gpu_overlay_vbo{};               // persistent overlay vertex buffer
+    SDL_GPUTransferBuffer *gpu_overlay_transfer{};  // persistent overlay transfer buffer
+    int gpu_current_msaa{ 1 };                      // track current MSAA to detect changes
 
     // Per-frame GPU state (shared between gpu_render and on_gpu_imgui)
     SDL_GPUCommandBuffer *gpu_cmd{};
@@ -305,7 +306,7 @@ struct gerber_explorer : gpu_window
 
     void add_gerber(settings::layer_t const &layer);
 
-    void load_gerber(settings::layer_t const &layer_to_load, std::stop_token st);
+    void load_gerber(settings::layer_t const &layer_to_load, gerber::tesselation_quality_t quality, std::stop_token st);
 
     void destroy_layer(gerber_layer *l);
 
@@ -323,6 +324,7 @@ struct gerber_explorer : gpu_window
 
     void on_window_size(int w, int h) override;
     void on_window_refresh() override;
+    void on_window_focus(int focused) override;
 
     bool on_init() override;
     void on_render() override;

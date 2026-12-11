@@ -1,5 +1,8 @@
 //////////////////////////////////////////////////////////////////////
 
+#include <cstdlib>
+#include <mutex>
+
 #include "gerber_error.h"
 
 //////////////////////////////////////////////////////////////////////
@@ -8,7 +11,17 @@ namespace
 {
     using namespace std::chrono;
 
-    time_point log_startup_timestamp{ system_clock::now() };
+    steady_clock::time_point const &get_startup_timestamp()
+    {
+        static steady_clock::time_point const startup{ steady_clock::now() };
+        return startup;
+    }
+
+    std::mutex &get_log_mutex()
+    {
+        static std::mutex m;
+        return m;
+    }
 
     [[maybe_unused]] constexpr char const *black = "\x1b[30m";
     [[maybe_unused]] constexpr char const *red = "\x1b[31m";
@@ -61,28 +74,41 @@ namespace
 
 namespace gerber_lib
 {
-    gerber_log_emitter_function log_emitter_function{ nullptr };
+    std::atomic<gerber_log_emitter_function> log_emitter_function{ nullptr };
 
-    gerber_log_level log_level{ log_level_error };
+    std::atomic<gerber_log_level> log_level{ log_level_error };
 
     //////////////////////////////////////////////////////////////////////
 
     void gerber_log(gerber_log_level level, char const *context, char const *fmt, std::format_args const &fmt_args)
     {
-        time_point<system_clock> now = system_clock::now();
-        auto nanos = duration_cast<nanoseconds>(now - log_startup_timestamp).count();
+        auto now = steady_clock::now();
+        auto nanos = duration_cast<nanoseconds>(now - get_startup_timestamp()).count();
+        if(nanos < 0) {
+            nanos = 0;
+        }
         auto micros = nanos / 1000;
         auto micro10 = (nanos / 100) % 10;
         char const *level_name = log_name(level);
         char const *level_color = log_color(level);
-        std::string message = std::vformat(fmt, fmt_args);
-        std::string log_message = std::format("{:010d}.{} {}{} {:<12.12s} {}{}", micros, micro10, level_color, level_name, context, reset_color, message);
-        if(log_emitter_function != nullptr) {
-            log_emitter_function(log_message.c_str());
+        char const *safe_context = (context != nullptr) ? context : "";
+        std::string message;
+        if(fmt != nullptr) {
+            try {
+                message = std::vformat(fmt, fmt_args);
+            } catch(std::format_error const &e) {
+                message = std::string("<format error: ") + e.what() + ">";
+            }
+        }
+        std::string log_message = std::format("{:010d}.{} {}{} {:<12.12s} {}{}", micros, micro10, level_color, level_name, safe_context, reset_color, message);
+        if(auto fn = log_emitter_function.load(std::memory_order_acquire); fn != nullptr) {
+            std::lock_guard lock(get_log_mutex());
+            fn(log_message.c_str());
         }
 
         if(level == log_level_fatal) {
-            exit(1);
+            SAFE_TRAP();
+            std::abort();
         }
     }
 

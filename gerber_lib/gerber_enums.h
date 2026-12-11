@@ -272,12 +272,12 @@ namespace gerber_lib
 
 }    // namespace gerber_lib
 
-// this relies on an extern std::map<ENUM_TYPE, char const *> ENUM_TYPE_names_map; in gerber_lib namespace
+// this relies on a function-local static map getter in gerber_lib::gerber_enum_names
 
 #define GERBER_MAKE_ENUM_FORMATTER(GERBER_ENUM)                                                                             \
     namespace gerber_lib::gerber_enum_names                                                                                 \
     {                                                                                                                       \
-        extern std::map<GERBER_ENUM, char const *> GERBER_ENUM##_names_map;                                                 \
+        std::map<GERBER_ENUM, char const *> const &GERBER_ENUM##_names_map();                                               \
     }                                                                                                                       \
     template <> struct std::formatter<::gerber_lib::GERBER_ENUM>                                                            \
     {                                                                                                                       \
@@ -287,8 +287,9 @@ namespace gerber_lib
         }                                                                                                                   \
         template <typename FormatContext> auto format(::gerber_lib::GERBER_ENUM const &e, FormatContext &ctx) const         \
         {                                                                                                                   \
-            auto f = ::gerber_lib::gerber_enum_names::GERBER_ENUM##_names_map.find(e);                                      \
-            if(f != ::gerber_lib::gerber_enum_names::GERBER_ENUM##_names_map.end()) {                                       \
+            auto const &m = ::gerber_lib::gerber_enum_names::GERBER_ENUM##_names_map();                                     \
+            auto f = m.find(e);                                                                                             \
+            if(f != m.end()) {                                                                                              \
                 return std::format_to(ctx.out(), "{}", f->second);                                                          \
             }                                                                                                               \
             return std::format_to(ctx.out(), "@ERROR: Can't find enum value {} for {}", static_cast<int>(e), #GERBER_ENUM); \

@@ -367,6 +367,9 @@ namespace gerber_lib
     layer::type_t gerber_file::classify() const
     {
         using namespace layer;
+        if(image.file_type == file_type_drill) {
+            return drill;
+        }
         auto to_utf8 = [](std::filesystem::path const &p) {
             auto u8 = p.u8string();
             return std::string(reinterpret_cast<char const *>(u8.data()), u8.size());
@@ -749,6 +752,9 @@ namespace gerber_lib
 
         // Turn off Region Fill
         case 37:
+            if(!state.is_region_fill) {
+                return stats.error(reader, error_invalid_code, "G37 without active G36 region");
+            }
             state.interpolation = interpolation_region_end;
             state.changed();
             stats.g37 += 1;
@@ -1840,9 +1846,16 @@ namespace gerber_lib
                     LOG_ERROR("Parameter count {} exceeds max allowed ({})", parameter_index, max_num_aperture_parameters);
                     return error_excessive_macro_parameters;
                 }
-                auto value = double_from_string_view(s);
+                std::string_view sv(s);
+                while(!sv.empty() && (sv.front() == ' ' || sv.front() == '\t')) {
+                    sv.remove_prefix(1);
+                }
+                while(!sv.empty() && (sv.back() == ' ' || sv.back() == '\t')) {
+                    sv.remove_suffix(1);
+                }
+                auto value = double_from_string_view(sv);
                 if(!value.has_value()) {
-                    LOG_ERROR("Invalid number in aperture parameters: \"{}\" ({})", s, (int)value.error());
+                    LOG_ERROR("Invalid number in aperture parameters: \"{}\" ({})", sv, (int)value.error());
                     return error_invalid_number;
                 }
                 if(aperture->parameters.size() <= static_cast<size_t>(parameter_index)) {
@@ -1875,6 +1888,9 @@ namespace gerber_lib
             break;
         case aperture_type_polygon:
             FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
+            if(aperture->parameters[1] < 3.0 || aperture->parameters[1] > 12.0) {
+                return error_out_of_range;
+            }
             aperture->parameters[0] *= unit_scale;
             if(aperture->parameters.size() > 3) {
                 aperture->parameters[3] *= unit_scale;

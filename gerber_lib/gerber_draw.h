@@ -57,8 +57,7 @@ namespace gerber_lib
             } arc;
         };
 
-        // ReSharper disable once CppPossiblyUninitializedMember
-        gerber_draw_element()
+        gerber_draw_element() : draw_element_type(draw_element_line), line{}
         {
         }
 

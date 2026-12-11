@@ -64,7 +64,12 @@ namespace gpu
 #elif defined(__APPLE__)
         preferred_driver = "metal";
 #endif
-        gpu = SDL_CreateGPUDevice(formats, true, preferred_driver);
+#ifdef _DEBUG
+        bool const debug_mode = true;
+#else
+        bool const debug_mode = false;
+#endif
+        gpu = SDL_CreateGPUDevice(formats, debug_mode, preferred_driver);
         if(!gpu) {
             LOG_ERROR("SDL_CreateGPUDevice failed: {}", SDL_GetError());
             return false;
@@ -80,6 +85,8 @@ namespace gpu
 
         if(!SDL_ClaimWindowForGPUDevice(gpu, window)) {
             LOG_ERROR("SDL_ClaimWindowForGPUDevice failed: {}", SDL_GetError());
+            SDL_DestroyGPUDevice(gpu);
+            gpu = nullptr;
             return false;
         }
 
@@ -200,24 +207,41 @@ namespace gpu
 
     void device::upload_to_buffer(SDL_GPUBuffer *buffer, void const *data, uint32_t size)
     {
+        if(gpu == nullptr || buffer == nullptr || data == nullptr || size == 0) {
+            return;
+        }
         SDL_GPUTransferBuffer *transfer = create_transfer_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, size);
+        if(transfer == nullptr) {
+            LOG_ERROR("Failed to create GPU transfer buffer ({} bytes): {}", size, SDL_GetError());
+            return;
+        }
         void *mapped = SDL_MapGPUTransferBuffer(gpu, transfer, false);
+        if(mapped == nullptr) {
+            LOG_ERROR("SDL_MapGPUTransferBuffer failed: {}", SDL_GetError());
+            SDL_ReleaseGPUTransferBuffer(gpu, transfer);
+            return;
+        }
         memcpy(mapped, data, size);
         SDL_UnmapGPUTransferBuffer(gpu, transfer);
 
         SDL_GPUCommandBuffer *cmd = SDL_AcquireGPUCommandBuffer(gpu);
+        if(cmd == nullptr) {
+            LOG_ERROR("SDL_AcquireGPUCommandBuffer failed: {}", SDL_GetError());
+            SDL_ReleaseGPUTransferBuffer(gpu, transfer);
+            return;
+        }
         SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
-
-        SDL_GPUTransferBufferLocation src{};
-        src.transfer_buffer = transfer;
-        src.offset = 0;
-        SDL_GPUBufferRegion dst{};
-        dst.buffer = buffer;
-        dst.offset = 0;
-        dst.size = size;
-        SDL_UploadToGPUBuffer(copy, &src, &dst, false);
-
-        SDL_EndGPUCopyPass(copy);
+        if(copy != nullptr) {
+            SDL_GPUTransferBufferLocation src{};
+            src.transfer_buffer = transfer;
+            src.offset = 0;
+            SDL_GPUBufferRegion dst{};
+            dst.buffer = buffer;
+            dst.offset = 0;
+            dst.size = size;
+            SDL_UploadToGPUBuffer(copy, &src, &dst, false);
+            SDL_EndGPUCopyPass(copy);
+        }
         SDL_SubmitGPUCommandBuffer(cmd);
 
         SDL_ReleaseGPUTransferBuffer(gpu, transfer);
@@ -274,9 +298,9 @@ namespace gpu
     void render_target::init(device &dev, uint32_t w, uint32_t h, SDL_GPUSampleCount samples)
     {
         cleanup(dev);
-        width = w;
-        height = h;
-        sample_count = samples;
+        if(w == 0 || h == 0) {
+            return;
+        }
 
         if(samples != SDL_GPU_SAMPLECOUNT_1) {
             // MSAA: color texture for rendering, resolve texture for sampling
@@ -284,12 +308,26 @@ namespace gpu
                                                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET, samples);
             resolve_texture = dev.create_texture(w, h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                                   SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, SDL_GPU_SAMPLECOUNT_1);
+            if(color_texture == nullptr || resolve_texture == nullptr) {
+                LOG_ERROR("Failed to create MSAA render target {}x{} ({} samples): {}", w, h, (int)samples, SDL_GetError());
+                cleanup(dev);
+                return;
+            }
         } else {
             // No MSAA: single texture for both rendering and sampling
             color_texture = dev.create_texture(w, h, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM,
                                                SDL_GPU_TEXTUREUSAGE_COLOR_TARGET | SDL_GPU_TEXTUREUSAGE_SAMPLER, SDL_GPU_SAMPLECOUNT_1);
             resolve_texture = nullptr;
+            if(color_texture == nullptr) {
+                LOG_ERROR("Failed to create render target {}x{}: {}", w, h, SDL_GetError());
+                cleanup(dev);
+                return;
+            }
         }
+
+        width = w;
+        height = h;
+        sample_count = samples;
 
         LOG_INFO("Render target created: {}x{}, {} samples", w, h, (int)samples);
     }
@@ -311,39 +349,63 @@ namespace gpu
     {
         LOG_INFO("Compiling HLSL shaders and creating pipelines");
 
-        // Load pre-compiled SPIR-V shaders and create GPU shader objects
+        SDL_GPUShader *solid_vs = nullptr;
+        SDL_GPUShader *common_fs = nullptr;
+        SDL_GPUShader *color_vs = nullptr;
+        SDL_GPUShader *layer_vs = nullptr;
+        SDL_GPUShader *layer_fs = nullptr;
+        SDL_GPUShader *line2_vs = nullptr;
+        SDL_GPUShader *line2_fs = nullptr;
+        SDL_GPUShader *blit_vs = nullptr;
+        SDL_GPUShader *blit_fs = nullptr;
+        SDL_GPUShader *selection_fs = nullptr;
+
+        auto release_shaders = gerber_util::deferrer << [&]() {
+            dev.release_shader(solid_vs);
+            dev.release_shader(color_vs);
+            dev.release_shader(common_fs);
+            dev.release_shader(layer_vs);
+            dev.release_shader(layer_fs);
+            dev.release_shader(line2_vs);
+            dev.release_shader(line2_fs);
+            dev.release_shader(blit_vs);
+            dev.release_shader(blit_fs);
+            dev.release_shader(selection_fs);
+        };
+
+        // Load pre-compiled shaders and create GPU shader objects
         // solid: VS(0 samplers, 0 storage tex, 0 storage buf, 1 uniform) + common FS(0,0,0,0)
         LOG_INFO("Loading solid shaders");
-        auto solid_vs = dev.load_shader("solid.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 1);
-        auto common_fs = dev.load_shader("common.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 0);
+        solid_vs = dev.load_shader("solid.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 1);
+        common_fs = dev.load_shader("common.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 0);
         if(!solid_vs || !common_fs) return false;
 
         // color: VS(0,0,0,1) + common FS
         LOG_INFO("Loading color shaders");
-        auto color_vs = dev.load_shader("color.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 1);
+        color_vs = dev.load_shader("color.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 1);
         if(!color_vs) return false;
 
         // layer: VS(0,0,1 storage buf,1 uniform) + FS(0,0,0,1 uniform)
         LOG_INFO("Loading layer shaders");
-        auto layer_vs = dev.load_shader("layer.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 1, 1);
-        auto layer_fs = dev.load_shader("layer.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 1);
+        layer_vs = dev.load_shader("layer.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 1, 1);
+        layer_fs = dev.load_shader("layer.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 1);
         if(!layer_vs || !layer_fs) return false;
 
         // line2: VS(0,0,3 storage bufs,1 uniform) + FS(0,0,0,1 uniform)
         LOG_INFO("Loading line2 shaders");
-        auto line2_vs = dev.load_shader("line2.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 3, 1);
-        auto line2_fs = dev.load_shader("line2.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 1);
+        line2_vs = dev.load_shader("line2.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 3, 1);
+        line2_fs = dev.load_shader("line2.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 1);
         if(!line2_vs || !line2_fs) return false;
 
         // blit: VS(0,0,0,0) + FS(1 sampler, 0, 0, 1 uniform)
         LOG_INFO("Loading blit shaders");
-        auto blit_vs = dev.load_shader("blit.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 0);
-        auto blit_fs = dev.load_shader("blit.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
+        blit_vs = dev.load_shader("blit.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 0, 0);
+        blit_fs = dev.load_shader("blit.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
         if(!blit_vs || !blit_fs) return false;
 
         // selection: same VS as blit, FS(1 sampler, 0, 0, 1 uniform)
         LOG_INFO("Loading selection shaders");
-        auto selection_fs = dev.load_shader("selection.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
+        selection_fs = dev.load_shader("selection.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
         if(!selection_fs) return false;
 
         // Create a nearest-neighbor sampler for the MSAA resolve texture
@@ -354,6 +416,10 @@ namespace gpu
         sampler_ci.address_mode_u = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
         sampler_ci.address_mode_v = SDL_GPU_SAMPLERADDRESSMODE_CLAMP_TO_EDGE;
         nearest_sampler = SDL_CreateGPUSampler(dev.gpu, &sampler_ci);
+        if(nearest_sampler == nullptr) {
+            LOG_ERROR("Failed to create GPU sampler: {}", SDL_GetError());
+            return false;
+        }
 
         // ---- Create pipelines ----
 
@@ -584,17 +650,11 @@ namespace gpu
             LOG_INFO("  line2 pipeline: {}", line2 != nullptr ? "OK" : "FAILED");
         }
 
-        // Release shader objects (pipelines hold references)
-        dev.release_shader(solid_vs);
-        dev.release_shader(color_vs);
-        dev.release_shader(common_fs);
-        dev.release_shader(layer_vs);
-        dev.release_shader(layer_fs);
-        dev.release_shader(line2_vs);
-        dev.release_shader(line2_fs);
-        dev.release_shader(blit_vs);
-        dev.release_shader(blit_fs);
-        dev.release_shader(selection_fs);
+        if(!solid || !color || !color_lines || !layer_fill || !layer_fill_wireframe || !blit || !selection || !line2) {
+            LOG_ERROR("One or more GPU pipelines failed to create");
+            cleanup(dev);
+            return false;
+        }
 
         LOG_INFO("All pipelines created successfully");
         return true;

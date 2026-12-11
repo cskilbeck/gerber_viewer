@@ -133,7 +133,10 @@ namespace gerber
 
         gerber_drawer() = default;
 
-        ~gerber_drawer() = default;
+        ~gerber_drawer()
+        {
+            release();
+        }
 
         void init(gerber_layer const *for_layer)
         {
@@ -181,7 +184,7 @@ namespace gerber
         solid_shape mask{};    // only used if it's an outline layer
 
         // ===== TESSELATION =====
-        tesselation_quality_t tesselation_quality;
+        tesselation_quality_t tesselation_quality{ tesselation_quality::medium };
         double pixels_per_world_unit{0};  // 0 = use fixed quality table, >0 = dynamic (0.5px error)
         int current_flag{ entity_flags_t::none };
         int base_vert{};

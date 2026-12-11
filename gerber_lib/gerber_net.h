@@ -29,7 +29,7 @@ namespace gerber_lib
 
         gerber_net_state() = default;
 
-        gerber_net_state(gerber_image *img);
+        explicit gerber_net_state(gerber_image *img);
     };
 
     //////////////////////////////////////////////////////////////////////

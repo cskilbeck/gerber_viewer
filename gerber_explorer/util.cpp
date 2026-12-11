@@ -146,7 +146,7 @@ bool IconCheckbox(const char *label, bool *v, const char *icon_on, const char *i
 
     // 2. Render the Icon
     const char *icon = *v ? icon_on : icon_off;
-    if(*v || icon_off) {    // Only draw if checked, or if an "off" icon is provided
+    if(icon != nullptr) {
         ImVec2 icon_size = ImGui::CalcTextSize(icon);
         // Center the icon in the square
         ImVec2 icon_pos = pos + ImVec2((square_sz - icon_size.x) * 0.5f, (square_sz - icon_size.y) * 0.5f);
@@ -260,10 +260,12 @@ bool IconButton(const char *label, const char *icon)
     }
 
     // 2. Render the Icon
-    ImVec2 icon_size = ImGui::CalcTextSize(icon);
-    // Center the icon in the square
-    ImVec2 icon_pos = pos + ImVec2((square_sz - icon_size.x) * 0.5f, (square_sz - icon_size.y) * 0.5f);
-    window->DrawList->AddText(icon_pos, ImGui::GetColorU32(ImGuiCol_Text), icon);
+    if(icon != nullptr) {
+        ImVec2 icon_size = ImGui::CalcTextSize(icon);
+        // Center the icon in the square
+        ImVec2 icon_pos = pos + ImVec2((square_sz - icon_size.x) * 0.5f, (square_sz - icon_size.y) * 0.5f);
+        window->DrawList->AddText(icon_pos, ImGui::GetColorU32(ImGuiCol_Text), icon);
+    }
 
 
     return pressed;
@@ -273,6 +275,9 @@ bool IconButton(const char *label, const char *icon)
 
 void RightAlignButtons(const std::vector<const char *> &labels)
 {
+    if(labels.empty()) {
+        return;
+    }
     float totalWidth = 0.0f;
     float spacing = ImGui::GetStyle().ItemSpacing.x;
     for(auto label : labels) {

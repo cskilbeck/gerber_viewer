@@ -165,9 +165,14 @@ message("IPO/LTO is ${IPO_SUPPORTED}")
 
 include(compile_options)
 
+include(CTest)
+
 add_subdirectory(third_party)
 add_subdirectory(gerber_lib)
 add_subdirectory(gerber_explorer)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
+endif()
 
 set_property(DIRECTORY ${CMAKE_SOURCE_DIR} PROPERTY VS_STARTUP_PROJECT gerber_explorer)
 set_property(TARGET gerber_explorer PROPERTY VS_DEBUGGER_WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")

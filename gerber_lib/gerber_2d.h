@@ -200,7 +200,7 @@ namespace gerber_lib
 
         bool overlaps_rect(rect const &b) const
         {
-            return (!(max_pos.x < b.min_pos.x || b.max_pos.x < min_pos.x || max_pos.y < b.min_pos.y || b.max_pos.y < min_pos.y));
+            return max_pos.x >= b.min_pos.x && b.max_pos.x >= min_pos.x && max_pos.y >= b.min_pos.y && b.max_pos.y >= min_pos.y;
         }
 
         //////////////////////////////////////////////////////////////////////
@@ -263,8 +263,7 @@ namespace gerber_lib
 
         bool is_empty_rect() const
         {
-            vec2d const s = size();
-            return s.x == 0 || s.y == 0;
+            return !(max_pos.x > min_pos.x && max_pos.y > min_pos.y);
         }
 
         //////////////////////////////////////////////////////////////////////
@@ -293,9 +292,12 @@ namespace gerber_lib
 
         double aspect_ratio() const
         {
+            if(!is_normalized()) {
+                return 0;
+            }
             double w = width();
             double h = height();
-            if(h != 0) {
+            if(h > 0.0 && std::isfinite(w) && std::isfinite(h)) {
                 return w / h;
             }
             return 0;

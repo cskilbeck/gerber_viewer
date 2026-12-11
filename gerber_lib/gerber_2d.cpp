@@ -181,6 +181,9 @@ namespace gerber_lib
 
     bool line_intersects_rect(rect const &r, vec2f const &p1, vec2f const &p2)
     {
+        if(!r.is_normalized() || !std::isfinite(p1.x) || !std::isfinite(p1.y) || !std::isfinite(p2.x) || !std::isfinite(p2.y)) {
+            return false;
+        }
         double line_min_x = p1.x < p2.x ? p1.x : p2.x;
         double line_max_x = p1.x > p2.x ? p1.x : p2.x;
         if(line_max_x < r.min_pos.x || line_min_x > r.max_pos.x) {

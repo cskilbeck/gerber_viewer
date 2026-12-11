@@ -67,11 +67,23 @@ void gerber_explorer::gpu_render()
 
     // Recreate pipelines if MSAA setting changed
     SDL_GPUSampleCount samples = msaa_int_to_enum(settings.multisamples);
+    if(!SDL_GPUTextureSupportsSampleCount(gpu_dev.gpu, SDL_GPU_TEXTUREFORMAT_R8G8B8A8_UNORM, samples)) {
+        samples = SDL_GPU_SAMPLECOUNT_1;
+        settings.multisamples = 1;
+    }
     if(settings.multisamples != gpu_current_msaa) {
-        gpu_current_msaa = settings.multisamples;
         SDL_GPUTextureFormat swapchain_format = SDL_GetGPUSwapchainTextureFormat(gpu_dev.gpu, window);
+        SDL_WaitForGPUIdle(gpu_dev.gpu);
         gpu_pipelines.cleanup(gpu_dev);
-        gpu_pipelines.init(gpu_dev, swapchain_format, samples);
+        if(gpu_pipelines.init(gpu_dev, swapchain_format, samples)) {
+            gpu_current_msaa = settings.multisamples;
+        } else {
+            LOG_ERROR("Failed to recreate pipelines for {}x MSAA, falling back to 1x", settings.multisamples);
+            settings.multisamples = 1;
+            samples = SDL_GPU_SAMPLECOUNT_1;
+            gpu_current_msaa = 1;
+            gpu_pipelines.init(gpu_dev, swapchain_format, samples);
+        }
         gpu_render_target.cleanup(gpu_dev);    // force RT recreation with new sample count
     }
 
@@ -331,19 +343,20 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
         layer_fs_uniforms.value[3] = 1;
         SDL_PushGPUFragmentUniformData(cmd, 0, &layer_fs_uniforms, sizeof(layer_fs_uniforms));
 
-        // Bind vertex storage buffer (flags)
-        SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+        // Bind vertex storage buffer (flags) and draw layer geometry
+        if(res.flags_buffer && res.vertex_buffer && res.index_buffer && res.num_indices > 0) {
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
 
-        // Bind vertex/index buffers
-        SDL_GPUBufferBinding vb{};
-        vb.buffer = res.vertex_buffer;
-        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+            SDL_GPUBufferBinding vb{};
+            vb.buffer = res.vertex_buffer;
+            SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
 
-        SDL_GPUBufferBinding ib{};
-        ib.buffer = res.index_buffer;
-        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            SDL_GPUBufferBinding ib{};
+            ib.buffer = res.index_buffer;
+            SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
 
-        SDL_DrawGPUIndexedPrimitives(pass, res.num_indices, 1, 0, 0, 0);
+            SDL_DrawGPUIndexedPrimitives(pass, res.num_indices, 1, 0, 0, 0);
+        }
 
         SDL_EndGPURenderPass(pass);
     }
@@ -358,7 +371,7 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
     auto &res = selected_layer->gpu_resources;
     auto &rt = gpu_render_target;
 
-    if(!rt.color_texture || !res.ready) return;
+    if(!rt.color_texture || !res.ready || !res.flags_buffer || !res.vertex_buffer || !res.index_buffer || res.num_indices == 0) return;
 
     uint8_t draw_flags = entity_flags_t::selected | entity_flags_t::active | entity_flags_t::hovered;
 
@@ -446,7 +459,7 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
     }
 
     // ---- Step 3: Outline pass (if outline_width > 0) ----
-    if(settings.outline_width > 0.0f && res.line_instance_buffer && res.num_lines > 0) {
+    if(settings.outline_width > 0.0f && res.line_instance_buffer && res.line_vertex_buffer && res.flags_buffer && gpu_quad_vbo && res.num_lines > 0) {
         {
             SDL_GPUColorTargetInfo ct{};
             ct.texture = rt.color_texture;
@@ -613,15 +626,42 @@ void gerber_explorer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
         return;
     }
 
-    // Upload overlay verts
-    uint32_t vb_size = static_cast<uint32_t>(gpu_overlay.verts.size() * sizeof(gpu::vertex_color));
-
-    // Recreate overlay VBO if needed
-    if(gpu_overlay_vbo) {
-        gpu_dev.release_buffer(gpu_overlay_vbo);
+    // Upload overlay verts via persistent VBO + transfer buffer on the active frame command buffer
+    uint32_t constexpr max_overlay_vb_size = static_cast<uint32_t>(gpu::drawlist::max_verts * sizeof(gpu::vertex_color));
+    uint32_t vb_size = static_cast<uint32_t>(std::min(gpu_overlay.verts.size(), static_cast<size_t>(gpu::drawlist::max_verts)) * sizeof(gpu::vertex_color));
+    if(vb_size == 0) {
+        return;
     }
-    gpu_overlay_vbo = gpu_dev.create_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, vb_size);
-    gpu_dev.upload_to_buffer(gpu_overlay_vbo, gpu_overlay.verts.data(), vb_size);
+
+    if(!gpu_overlay_vbo) {
+        gpu_overlay_vbo = gpu_dev.create_buffer(SDL_GPU_BUFFERUSAGE_VERTEX, max_overlay_vb_size, "overlay_vbo");
+    }
+    if(!gpu_overlay_transfer) {
+        gpu_overlay_transfer = gpu_dev.create_transfer_buffer(SDL_GPU_TRANSFERBUFFERUSAGE_UPLOAD, max_overlay_vb_size);
+    }
+    if(!gpu_overlay_vbo || !gpu_overlay_transfer) {
+        return;
+    }
+
+    void *mapped = SDL_MapGPUTransferBuffer(gpu_dev.gpu, gpu_overlay_transfer, true);
+    if(!mapped) {
+        return;
+    }
+    memcpy(mapped, gpu_overlay.verts.data(), vb_size);
+    SDL_UnmapGPUTransferBuffer(gpu_dev.gpu, gpu_overlay_transfer);
+
+    SDL_GPUCopyPass *copy = SDL_BeginGPUCopyPass(cmd);
+    if(copy != nullptr) {
+        SDL_GPUTransferBufferLocation src{};
+        src.transfer_buffer = gpu_overlay_transfer;
+        src.offset = 0;
+        SDL_GPUBufferRegion dst{};
+        dst.buffer = gpu_overlay_vbo;
+        dst.offset = 0;
+        dst.size = vb_size;
+        SDL_UploadToGPUBuffer(copy, &src, &dst, true);
+        SDL_EndGPUCopyPass(copy);
+    }
 
     // Render overlay to swapchain
     SDL_GPUColorTargetInfo ct{};
@@ -630,6 +670,9 @@ void gerber_explorer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
     ct.store_op = SDL_GPU_STOREOP_STORE;
 
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
+    if(!pass) {
+        return;
+    }
     float pixel_scale = SDL_GetWindowPixelDensity(window);
     if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
     SDL_GPUViewport vp_overlay{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,

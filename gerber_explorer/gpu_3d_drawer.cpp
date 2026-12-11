@@ -93,7 +93,8 @@ namespace gerber_3d
 
         // max chord deviation in mm per quality level
         double constexpr DEVIATION_MM[tesselation_quality::num_qualities] = { 0.01, 0.005, 0.001 };
-        double const max_deviation = DEVIATION_MM[tesselation_quality];
+        tesselation_quality_t const q = std::min(tesselation_quality, tesselation_quality::num_qualities - 1);
+        double const max_deviation = DEVIATION_MM[q];
 
         std::vector<vec2f> temp_points;
 
@@ -171,13 +172,13 @@ namespace gerber_3d
             std::reverse(temp_points.begin(), temp_points.end());
         }
 
-        // convert to Clipper2 Path64
+        // convert to Clipper2 Path64 (promote float to double before scaling to preserve precision)
         Clipper2Lib::Path64 path;
         path.reserve(temp_points.size());
         for(auto const &pt : temp_points) {
             path.push_back(Clipper2Lib::Point64(
-                static_cast<int64_t>(pt.x * CLIPPER_SCALE),
-                static_cast<int64_t>(pt.y * CLIPPER_SCALE)));
+                static_cast<int64_t>(std::llround(static_cast<double>(pt.x) * CLIPPER_SCALE)),
+                static_cast<int64_t>(std::llround(static_cast<double>(pt.y) * CLIPPER_SCALE))));
         }
 
         pending_contours.push_back({ std::move(path), polarity });
@@ -209,7 +210,7 @@ namespace gerber_3d
                 i++;
             }
 
-            bool should_fill = current_polarity == polarity_dark || current_polarity == polarity_negative;
+            bool should_fill = (current_polarity != polarity_clear);
 
             if(result.empty() && should_fill) {
                 // first batch of additive material: just union them
@@ -607,8 +608,8 @@ namespace gerber_3d
 
                     std::vector<float> vt(nverts);
                     for(int v = 0; v < nverts; v++) {
-                        int64_t cx = static_cast<int64_t>(verts[v * 2] * CLIPPER_SCALE);
-                        int64_t cy = static_cast<int64_t>(verts[v * 2 + 1] * CLIPPER_SCALE);
+                        int64_t cx = static_cast<int64_t>(std::llround(static_cast<double>(verts[v * 2]) * CLIPPER_SCALE));
+                        int64_t cy = static_cast<int64_t>(std::llround(static_cast<double>(verts[v * 2 + 1]) * CLIPPER_SCALE));
                         vt[v] = compute_t(cx, cy);
                     }
 

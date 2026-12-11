@@ -20,6 +20,7 @@ namespace gerber
 
         // Storage buffers (replace GL TBOs)
         SDL_GPUBuffer *flags_buffer{};           // uint32 per entity (padded from uint8)
+        uint32_t flags_buffer_size{};
         SDL_GPUBuffer *line_instance_buffer{};   // line_instance structs
         SDL_GPUBuffer *line_vertex_buffer{};     // vec2f positions
         uint32_t num_lines{};

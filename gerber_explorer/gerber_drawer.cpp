@@ -57,6 +57,7 @@ namespace gerber
         fill_vertices.clear();    // the verts (for outlines and fills)
         fill_indices.clear();     // the indices (for fills)
         entity_flags.clear();
+        got_mask = false;
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -77,6 +78,8 @@ namespace gerber
         fill_vertices.release();
         fill_indices.release();
         entity_flags.release();
+        mask.release();
+        got_mask = false;
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -260,6 +263,9 @@ namespace gerber
             }
         }
         entity_flags.increase_size_to(max_entity_id + 1);
+        if(!entity_flags.empty()) {
+            memset(entity_flags.data(), 0, entity_flags.size());
+        }
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -384,7 +390,8 @@ namespace gerber
         // max chord deviation in mm per quality level
         double constexpr DEVIATION_MM[tesselation_quality::num_qualities] = { 0.001, 0.0005, 0.0001 };
         double constexpr MAX_PIXEL_ERROR[tesselation_quality::num_qualities] = { 0.5, 0.25, 0.125 };
-        double const deviation = (pixels_per_world_unit > 0) ? MAX_PIXEL_ERROR[tesselation_quality] / pixels_per_world_unit : DEVIATION_MM[tesselation_quality];
+        tesselation_quality_t const q = std::min(tesselation_quality, tesselation_quality::num_qualities - 1);
+        double const deviation = (pixels_per_world_unit > 0) ? MAX_PIXEL_ERROR[q] / pixels_per_world_unit : DEVIATION_MM[q];
 
         int flag = polarity == polarity_clear ? entity_flags_t::clear : entity_flags_t::fill;
 
@@ -517,6 +524,10 @@ namespace gerber
         clipper.Execute(ClipType::Union, FillRule::NonZero, tree);
 
         TESStesselator *tess = tessNewTess(nullptr);
+        if(tess == nullptr) {
+            LOG_ERROR("create_mask: tessNewTess failed");
+            return;
+        }
         tessSetOption(tess, TESS_CONSTRAINED_DELAUNAY_TRIANGULATION, 1);
 
         // Each top-level child in the tree is an "Outer" boundary (a board hull)
@@ -526,7 +537,9 @@ namespace gerber
                 coords.push_back(static_cast<float>(pt.x / (double)CLIPPER_SCALE));
                 coords.push_back(static_cast<float>(pt.y / (double)CLIPPER_SCALE));
             }
-            tessAddContour(tess, 2, coords.data(), sizeof(float) * 2, (int)child->Polygon().size());
+            if(!child->Polygon().empty()) {
+                tessAddContour(tess, 2, coords.data(), sizeof(float) * 2, (int)child->Polygon().size());
+            }
         }
 
         mask.release();
@@ -545,8 +558,13 @@ namespace gerber
             for(int i = 0; i < nVerts; i++) {
                 mask.vertices.push_back({ verts[i * 2] * scale.x + offset.x, verts[i * 2 + 1] * scale.y + offset.y });
             }
-            for(int i = 0; i < nElems * 3; i++) {
-                mask.indices.push_back(indexOffset + elems[i]);
+            for(int t = 0; t < nElems; t++) {
+                const TESSindex *tri = &elems[t * 3];
+                if(tri[0] != TESS_UNDEF && tri[1] != TESS_UNDEF && tri[2] != TESS_UNDEF) {
+                    mask.indices.push_back(indexOffset + tri[0]);
+                    mask.indices.push_back(indexOffset + tri[1]);
+                    mask.indices.push_back(indexOffset + tri[2]);
+                }
             }
         }
         tessDeleteTess(tess);

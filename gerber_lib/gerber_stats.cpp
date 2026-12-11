@@ -45,7 +45,9 @@ namespace gerber_lib
         aperture->level = level;
         aperture->number = number;
         aperture->aperture_type = type;
-        memcpy(aperture->parameters, parameter, sizeof(double) * 5);
+        if(parameter != nullptr) {
+            memcpy(aperture->parameters, parameter, sizeof(double) * 5);
+        }
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -68,11 +70,11 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_stats::increment_d_list_count(int number, [[maybe_unused]] int count, [[maybe_unused]] int line) const
+    gerber_error_code gerber_stats::increment_d_list_count(int number, int count, [[maybe_unused]] int line)
     {
         for(auto d : d_codes) {
             if(d->number == number) {
-                d->count += 1;
+                d->count += count;
                 return ok;
             }
         }

@@ -375,7 +375,8 @@ bool gpu_window::update()
         case SDL_EVENT_MOUSE_BUTTON_DOWN:
         case SDL_EVENT_MOUSE_BUTTON_UP: {
             ImGuiIO &io = ImGui::GetIO();
-            if(io.WantCaptureMouse) {
+            // Always forward button-up events so active drags/zooms aren't stuck if released over an ImGui panel
+            if(event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && io.WantCaptureMouse) {
                 break;
             }
             int action = (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN) ? sdl_compat::ACTION_PRESS : sdl_compat::ACTION_RELEASE;

@@ -114,9 +114,9 @@ namespace gerber_util
 
     [[maybe_unused]] static struct
     {
-        template <typename F> [[nodiscard]] defer_finalizer<F> operator<<(F &&f)
+        template <typename F> [[nodiscard]] defer_finalizer<std::decay_t<F>> operator<<(F &&f)
         {
-            return defer_finalizer<F>(std::forward<F>(f));
+            return defer_finalizer<std::decay_t<F>>(std::forward<F>(f));
         }
     } deferrer;
 
@@ -140,7 +140,7 @@ namespace gerber_util
 // } <- cleanup lambda called here (if cleanup.cancel() was not called)
 //
 
-#define SCOPED gerber_lib::util::deferrer <<
+#define SCOPED gerber_util::deferrer <<
 
 //////////////////////////////////////////////////////////////////////
 // DEFER: for convenience, DEFER auto generates a variable in current scope (using capture by VALUE!)

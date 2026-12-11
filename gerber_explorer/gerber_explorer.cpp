@@ -152,8 +152,8 @@ namespace
         { gerber_lib::layer::info, layer_normal, layer_order_t::other, gpu::colors::white },
         { gerber_lib::layer::keepout, layer_normal, layer_order_t::other, gpu::colors::magenta },
         { gerber_lib::layer::drill, layer_normal, layer_order_t::drill, gpu::colors::black },
-        { gerber_lib::layer::pads_top, layer_normal, layer_order_t::top_pads, gpu::colors::silver },
         { gerber_lib::layer::paste_top, layer_normal, layer_order_t::top_outer, gpu::colors::silver },
+        { gerber_lib::layer::pads_top, layer_normal, layer_order_t::top_pads, gpu::colors::silver },
         { gerber_lib::layer::overlay_top, layer_normal, layer_order_t::top_outer, gpu::colors::white },
         { gerber_lib::layer::soldermask_top, layer_inverted, layer_order_t::top_outer, gpu::set_alpha(gpu::colors::dark_green, 0.75f) },
         { gerber_lib::layer::copper_top, layer_normal, layer_order_t::top_copper, 0xFF34AAAC },
@@ -161,8 +161,8 @@ namespace
         { gerber_lib::layer::copper_bottom, layer_normal, layer_order_t::bottom_copper, 0xFF34AAAC },
         { gerber_lib::layer::soldermask_bottom, layer_inverted, layer_order_t::bottom_outer, gpu::set_alpha(gpu::colors::dark_green, 0.75f) },
         { gerber_lib::layer::overlay_bottom, layer_normal, layer_order_t::bottom_outer, gpu::colors::white },
-        { gerber_lib::layer::paste_bottom, layer_normal, layer_order_t::bottom_outer, gpu::colors::silver },
         { gerber_lib::layer::pads_bottom, layer_normal, layer_order_t::bottom_pads, gpu::colors::silver },
+        { gerber_lib::layer::paste_bottom, layer_normal, layer_order_t::bottom_outer, gpu::colors::silver },
     };
 
     //////////////////////////////////////////////////////////////////////
@@ -183,7 +183,7 @@ namespace
 
     layer_defaults_t get_defaults_for_layer_type(gerber_lib::layer::type_t layer_type)
     {
-        layer_defaults_t const *p = nullptr;
+        layer_defaults_t const *p = &layer_defaults[0];
         for(auto const &d : layer_defaults) {
             if(layer_type >= d.layer_type) {
                 p = &d;
@@ -762,7 +762,13 @@ void gerber_explorer::on_closed()
     }
     gpu_window::on_closed();
     gpu_dev.release_buffer(gpu_quad_vbo);
+    gpu_quad_vbo = nullptr;
     gpu_dev.release_buffer(gpu_overlay_vbo);
+    gpu_overlay_vbo = nullptr;
+    if(gpu_overlay_transfer != nullptr && gpu_dev.gpu != nullptr) {
+        SDL_ReleaseGPUTransferBuffer(gpu_dev.gpu, gpu_overlay_transfer);
+        gpu_overlay_transfer = nullptr;
+    }
     gpu_render_target.cleanup(gpu_dev);
     gpu_pipelines.cleanup(gpu_dev);
     gpu_dev.shutdown();
@@ -809,6 +815,19 @@ void gerber_explorer::on_window_refresh()
     on_frame();
     if(should_fit_to_viewport) {
         view_rect = target_view_rect;
+    }
+}
+
+//////////////////////////////////////////////////////////////////////
+
+void gerber_explorer::on_window_focus(int focused)
+{
+    gpu_window::on_window_focus(focused);
+    if(focused == 0) {
+        measure_mode = false;
+        measure_dragging = false;
+        set_cursor(nullptr);
+        set_mouse_mode(mouse_drag_none);
     }
 }
 
@@ -1143,9 +1162,29 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
     tesselation_quality_t quality = settings.tesselation_quality;
     bool force_outline = (options & tesselation_options_force_outline) != 0;
     bool is_outline = force_outline || layer->is_outline_layer;
+
+    // Snapshot selection flags on the main thread so the worker never races with gpu_render()
+    std::vector<uint8_t> saved_select_flags;
+    if(layer->drawer != nullptr) {
+        size_t max_id = layer->drawer->entity_flags.size();
+        for(auto const &e : layer->drawer->entities) {
+            int id = e.entity_id();
+            if(id >= 0 && static_cast<size_t>(id) + 1 > max_id) {
+                max_id = static_cast<size_t>(id) + 1;
+            }
+        }
+        saved_select_flags.assign(max_id, 0);
+        for(auto const &e : layer->drawer->entities) {
+            int id = e.entity_id();
+            if(id >= 0 && static_cast<size_t>(id) < saved_select_flags.size()) {
+                saved_select_flags[id] = static_cast<uint8_t>(e.flags & entity_flags_t::all_select);
+            }
+        }
+    }
+
     layer_job_guard guard(layer);
 
-    pool.add_job(job_type_tesselate, [this, layer, is_outline, quality, pixels_per_world_unit, guard = std::move(guard)](std::stop_token st) {
+    pool.add_job(job_type_tesselate, [this, layer, is_outline, quality, pixels_per_world_unit, saved_select_flags = std::move(saved_select_flags), guard = std::move(guard)](std::stop_token st) {
         if(st.stop_requested()) {
             return;
         }
@@ -1155,14 +1194,12 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
         // bail out - the running job will produce a result and another retesselation
         // will be triggered by the next debounce if needed.
         int d;
-        int old_d;
         {
             std::lock_guard l(layer_drawer_mutex);
             if(layer->retesselating) {
                 return;
             }
-            old_d = layer->current_drawer;
-            d = 1 - old_d;
+            d = 1 - layer->current_drawer;
             layer->retesselating = true;
         }
         auto clear_retesselating = gerber_util::deferrer << [this, layer] {
@@ -1180,15 +1217,12 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
         if(is_outline) {
             other_drawer->create_mask();
         }
-        // transfer entity flags (hovered/selected/active) from old drawer to new
+        // transfer entity flags (hovered/selected/active) from main-thread snapshot to new drawer
         // NOTE: only transfer selection flags - fill/clear come from the new tesselation
-        // and must not be overwritten (old_drawer->entity_flags is zero for layers that
-        // were never rendered, which would wipe out the fill/clear flags)
-        gerber_drawer *old_drawer = &layer->drawers[old_d];
         for(auto &e : other_drawer->entities) {
             int id = e.entity_id();
-            if(id >= 0 && id < (int)old_drawer->entity_flags.size()) {
-                e.flags = (e.flags & ~entity_flags_t::all_select) | (old_drawer->entity_flags[id] & entity_flags_t::all_select);
+            if(id >= 0 && static_cast<size_t>(id) < saved_select_flags.size()) {
+                e.flags = (e.flags & ~entity_flags_t::all_select) | (saved_select_flags[id] & entity_flags_t::all_select);
             }
         }
         {
@@ -1200,7 +1234,7 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::stop_token st)
+void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, tesselation_quality_t quality, std::stop_token st)
 {
     if(st.stop_requested()) {
         return;
@@ -1248,16 +1282,16 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::s
 
     using namespace gerber_lib;
     auto layer_type = layer->layer_type();
-    layer->is_outline_layer = is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
-    layer->drawer->tesselation_quality = layer->is_outline_layer ? tesselation_quality::high : settings.tesselation_quality;
+    bool const is_outline_candidate = is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
+    layer->drawer->tesselation_quality = is_outline_candidate ? tesselation_quality::high : quality;
     layer->drawer->set_gerber(&layer->file);
-    LOG_DEBUG("Tesselated ({}:{}) {}", layer_type_name(layer_type), layer->is_outline_layer, layer->filename());
+    LOG_DEBUG("Tesselated ({}:{}) {}", layer_type_name(layer_type), is_outline_candidate, layer->filename());
 
     if(st.stop_requested()) {
         return;
     }
 
-    if(layer->is_outline_layer) {
+    if(is_outline_candidate) {
         layer->drawer->create_mask();
     }
 
@@ -1280,7 +1314,8 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::s
 void gerber_explorer::add_gerber(settings::layer_t const &layer)
 {
     settings::layer_t l = layer;
-    pool.add_job(job_type_load_gerber, [l, this](std::stop_token st) { load_gerber(l, st); });
+    tesselation_quality_t quality = settings.tesselation_quality;
+    pool.add_job(job_type_load_gerber, [l, quality, this](std::stop_token st) { load_gerber(l, quality, st); });
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -1302,6 +1337,9 @@ void gerber_explorer::set_active_entity(tesselator_entity *entity)
     info.clear();
 
     gerber_net *net = active_entity->net;
+    if(net == nullptr) {
+        return;
+    }
     gerber_level *level = net->level;
     gerber_aperture *aperture = nullptr;
 
@@ -1400,7 +1438,7 @@ void gerber_explorer::set_active_entity(tesselator_entity *entity)
 
     // Polarity
     char const *polarity_str = "Dark";
-    if(level->polarity == polarity_clear || level->polarity == polarity_negative) {
+    if(level != nullptr && (level->polarity == polarity_clear || level->polarity == polarity_negative)) {
         polarity_str = "Clear";
     }
     info.push_back(std::format("Polarity: {}", polarity_str));
@@ -2027,15 +2065,20 @@ void gerber_explorer::on_render()
         if(!loaded_layers.empty()) {
             gerber_layer *loaded_layer = loaded_layers.front();
             loaded_layers.pop_front();
-            layers.push_front(loaded_layer);
 
-            // Auto-detect outline layer (only if none exists)
-            if(get_outline_layer() == nullptr) {
-                auto layer_type = loaded_layer->layer_type();
-                if(gerber_lib::is_layer_type(layer_type, gerber_lib::layer::type_t::board) ||
-                   gerber_lib::is_layer_type(layer_type, gerber_lib::layer::type_t::outline)) {
-                    set_outline_layer(loaded_layer);
-                }
+            // Auto-detect outline layer (only if none exists yet)
+            auto layer_type = loaded_layer->layer_type();
+            bool const is_outline_candidate = gerber_lib::is_layer_type(layer_type, gerber_lib::layer::type_t::board) ||
+                                              gerber_lib::is_layer_type(layer_type, gerber_lib::layer::type_t::outline);
+            bool const adopt_as_outline = is_outline_candidate && get_outline_layer() == nullptr;
+
+            layers.push_front(loaded_layer);
+            if(adopt_as_outline) {
+                loaded_layer->is_outline_layer = true;
+                loaded_layer->got_mask = loaded_layer->drawer != nullptr && loaded_layer->drawer->got_mask;
+            } else if(loaded_layer->drawer != nullptr && loaded_layer->drawer->got_mask) {
+                loaded_layer->drawer->got_mask = false;
+                loaded_layer->drawer->mask.release();
             }
 
             layers.sort([](gerber_layer const *a, gerber_layer const *b) { return a->index > b->index; });
@@ -2274,43 +2317,6 @@ void gerber_explorer::on_render()
                 layer->gpu_resources.ready = false;
             }
         }
-    }
-
-    // draw the layers
-
-    // 1. gather all the visible layers for current view mode (and update their drawer pointers)
-    gerber_layer *outline_layer{ nullptr };
-    std::vector<gerber_layer *> ordered_layers;
-    ordered_layers.reserve(layers.size());
-    for(auto const layer : layers) {
-        if(layer_is_visible(layer) && !layer->drawer->entities.empty()) {
-            ordered_layers.push_back(layer);
-        }
-        // first valid outline layer is it
-        if(outline_layer == nullptr && layer->is_outline_layer && layer->got_mask) {
-            outline_layer = layer;
-        }
-    }
-
-    // 2. sort them, based on current view mode
-    if(settings.board_view != board_view_all) {
-        std::sort(ordered_layers.begin(), ordered_layers.end(), [this](gerber_layer const *a, gerber_layer const *b) {
-            using namespace gerber_lib;
-            layer::type_t drill_ordered = layer::type_t::drill_top;
-            if(settings.board_view == board_view_bottom) {
-                drill_ordered = layer::type_t::drill_bottom;
-                std::swap(a, b);
-            }
-            int ta = a->file.layer_type;
-            int tb = b->file.layer_type;
-            if(is_layer_type(ta, layer::type_t::drill)) {
-                ta = drill_ordered;
-            }
-            if(is_layer_type(tb, layer::type_t::drill)) {
-                tb = drill_ordered;
-            }
-            return ta > tb;
-        });
     }
 
     double t = get_time();

@@ -1,6 +1,8 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <format>
 #include <string>
 #include <cctype>
@@ -242,13 +244,19 @@ namespace gpu
             f[ialpha] = alpha;
         }
 
+        static uint32_t float_to_byte(float v)
+        {
+            float clamped = std::clamp(v, 0.0f, 1.0f);
+            return static_cast<uint32_t>(clamped * 255.0f + 0.5f) & 0xffu;
+        }
+
         static colorf4 lerp(colorf4 const &x, colorf4 const &y, float l)
         {
             float i = 1.0f - l;
-            float r = x.red() * l + y.red() * i;
-            float g = x.green() * l + y.green() * i;
-            float b = x.blue() * l + y.blue() * i;
-            float a = x.alpha() * l + y.alpha() * i;
+            float r = x.red() * i + y.red() * l;
+            float g = x.green() * i + y.green() * l;
+            float b = x.blue() * i + y.blue() * l;
+            float a = x.alpha() * i + y.alpha() * l;
             return colorf4(r, g, b, a);
         }
 
@@ -269,10 +277,10 @@ namespace gpu
 
         explicit operator color() const
         {
-            uint32_t r = (int)(red() * 255.0f) << iredpos;
-            uint32_t g = (int)(green() * 255.0f) << igreenpos;
-            uint32_t b = (int)(blue() * 255.0f) << ibluepos;
-            uint32_t a = (int)(alpha() * 255.0f) << ialphapos;
+            uint32_t r = float_to_byte(red()) << iredpos;
+            uint32_t g = float_to_byte(green()) << igreenpos;
+            uint32_t b = float_to_byte(blue()) << ibluepos;
+            uint32_t a = float_to_byte(alpha()) << ialphapos;
             return a | b | g | r;
         }
 
@@ -306,10 +314,10 @@ namespace gpu
 
     inline color color_from_floats(float r, float g, float b, float a)
     {
-        uint32_t cr = (int)(r * 255.0f) << colorf4::iredpos;
-        uint32_t cg = (int)(g * 255.0f) << colorf4::igreenpos;
-        uint32_t cb = (int)(b * 255.0f) << colorf4::ibluepos;
-        uint32_t ca = (int)(a * 255.0f) << colorf4::ialphapos;
+        uint32_t cr = colorf4::float_to_byte(r) << colorf4::iredpos;
+        uint32_t cg = colorf4::float_to_byte(g) << colorf4::igreenpos;
+        uint32_t cb = colorf4::float_to_byte(b) << colorf4::ibluepos;
+        uint32_t ca = colorf4::float_to_byte(a) << colorf4::ialphapos;
         return ca | cb | cg | cr;
     }
 
@@ -320,16 +328,14 @@ namespace gpu
 
     inline color set_alpha(color c, int alpha)
     {
-        alpha = (alpha & 0xff) << 24;
-        c = (c & 0x00ffffff) | alpha;
-        return c;
+        uint32_t a = (static_cast<uint32_t>(std::clamp(alpha, 0, 255)) & 0xffu) << 24;
+        return (c & 0x00ffffffu) | a;
     }
 
     inline color set_alpha(color c, float alpha)
     {
-        int a = ((int)(alpha * 255.0f) & 0xff) << 24;
-        c = (c & 0x00ffffff) | a;
-        return c;
+        uint32_t a = colorf4::float_to_byte(alpha) << 24;
+        return (c & 0x00ffffffu) | a;
     }
 
 }    // namespace gpu

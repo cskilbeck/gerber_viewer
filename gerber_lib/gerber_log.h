@@ -4,7 +4,7 @@
 
 #include "gerber_util.h"
 
-
+#include <atomic>
 #include <chrono>
 #include <format>
 
@@ -35,22 +35,22 @@ namespace gerber_lib
 
     typedef int (*gerber_log_emitter_function)(char const *);
 
-    extern gerber_log_level log_level;
+    extern std::atomic<gerber_log_level> log_level;
 
-    extern gerber_log_emitter_function log_emitter_function;
+    extern std::atomic<gerber_log_emitter_function> log_emitter_function;
 
     //////////////////////////////////////////////////////////////////////
 
     inline void log_set_level(gerber_log_level level)
     {
-        log_level = level;
+        log_level.store(level, std::memory_order_relaxed);
     }
 
     //////////////////////////////////////////////////////////////////////
 
     inline void log_set_emitter_function(gerber_log_emitter_function function)
     {
-        log_emitter_function = function;
+        log_emitter_function.store(function, std::memory_order_release);
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -59,13 +59,14 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    template <typename... args> constexpr void log(gerber_log_level level, gerber_log_context const &context, char const *fmt, args &&...arguments)
+    template <typename... args> void log(gerber_log_level level, gerber_log_context const &context, char const *fmt, args &&...arguments)
     {
-        if(level == log_level_fatal || (level >= log_level && level >= context.max_level)) {
-            gerber_log(level, context.context, fmt, std::make_format_args(arguments...));
+        if(level < log_level_debug || level >= log_level_none) {
+            return;
         }
-        if(level == log_level_fatal) {
-            SAFE_TRAP();
+        gerber_log_level cur_level = log_level.load(std::memory_order_relaxed);
+        if(level == log_level_fatal || (level >= cur_level && level >= context.max_level)) {
+            gerber_log(level, context.context, fmt, std::make_format_args(arguments...));
         }
     }
 
