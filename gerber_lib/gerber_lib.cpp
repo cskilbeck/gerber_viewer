@@ -112,75 +112,58 @@ namespace
                             vec2d{ net->start.x - center.x, net->start.y - center.y } };
 
         double constexpr allowable_deviation = 0.0005;
+        double constexpr angle_eps = 1e-3;
         double best_deviation{ DBL_MAX };
 
         gerber_error_code rc = error_invalid_arc;
 
         for(auto const &c : centers) {
 
-            vec2d d1 = c.subtract(net->start);
-            vec2d d2 = c.subtract(net->end);
+            // Vectors from center to start and end points
+            vec2d d1 = net->start.subtract(c);
+            vec2d d2 = net->end.subtract(c);
 
             double start_radius = d1.length();
             double end_radius = d2.length();
 
-            double deviation = abs(start_radius - end_radius);
-
-            if(deviation > best_deviation) {
+            if(start_radius <= 0.0 || end_radius <= 0.0) {
                 continue;
             }
 
-            // YOINK: check len(d1) != 0 and len(d2) != 0
+            double deviation = fabs(start_radius - end_radius);
+            if(deviation >= best_deviation || deviation >= allowable_deviation) {
+                continue;
+            }
 
             double alpha = rad_2_deg(atan2(d1.y, d1.x));
             double beta = rad_2_deg(atan2(d2.y, d2.x));
-
-            if(d1.x < 0.0) {
-                alpha -= 360.0;
-                if(alpha < 0) {
-                    alpha += 360.0;
-                }
-            } else {
-                alpha += 180.0;
+            if(alpha < 0.0) {
+                alpha += 360.0;
+            }
+            if(beta < 0.0) {
+                beta += 360.0;
             }
 
-            if(d2.x < 0.0) {
-                beta -= 360.0;
-                if(beta < 0) {
-                    beta += 360.0;
-                }
-            } else {
-                beta += 180.0;
+            // Compute directed sweep angle in [0, 360) for CW or CCW
+            double sweep = is_clockwise ? (alpha - beta) : (beta - alpha);
+            if(sweep < 0.0) {
+                sweep += 360.0;
             }
-
-            if(is_clockwise) {
-                if(alpha == 0.0) {
-                    alpha = 360.0;
-                }
-                if(beta == 360.0) {
-                    beta = 0;
-                }
-                if(beta > 270.0 && alpha < 90.0) {
-                    beta -= 360.0;
-                }
-            } else {
-                if(alpha > 280.0 && beta < 90.0) {
-                    alpha -= 360.0;
-                }
-            }
-            if(abs(beta - alpha) > 90.0) {
+            if(sweep > 90.0 + angle_eps) {
                 continue;
             }
 
-            if(deviation < allowable_deviation) {
-                best_deviation = deviation;
-                net->circle_segment.start_angle = alpha;
-                net->circle_segment.end_angle = beta;
-                net->circle_segment.pos = c;
-                net->circle_segment.size.x = (alpha < beta ? start_radius : end_radius) * 2.0;
-                net->circle_segment.size.y = (alpha > beta ? start_radius : end_radius) * 2.0;
-                rc = ok;
-            }
+            double start_angle = alpha;
+            double end_angle = is_clockwise ? (alpha - sweep) : (alpha + sweep);
+
+            best_deviation = deviation;
+            net->circle_segment.start_angle = start_angle;
+            net->circle_segment.end_angle = end_angle;
+            net->circle_segment.pos = c;
+            double radius = (start_radius + end_radius) * 0.5;
+            net->circle_segment.size.x = radius * 2.0;
+            net->circle_segment.size.y = radius * 2.0;
+            rc = ok;
         }
         return rc;
     }
@@ -384,76 +367,89 @@ namespace gerber_lib
     layer::type_t gerber_file::classify() const
     {
         using namespace layer;
-        auto path = std::filesystem::path(filename);
-        std::string name(to_lowercase(path.filename().string()));
-        std::string stem(to_lowercase(path.stem().string()));
-        std::string extension(to_lowercase(path.extension().string()));
+        auto to_utf8 = [](std::filesystem::path const &p) {
+            auto u8 = p.u8string();
+            return std::string(reinterpret_cast<char const *>(u8.data()), u8.size());
+        };
+        auto path = std::filesystem::path(std::u8string_view(reinterpret_cast<char8_t const *>(filename.data()), filename.size()));
+        std::string name(to_lowercase(to_utf8(path.filename())));
+        std::string stem(to_lowercase(to_utf8(path.stem())));
+        std::string extension(to_lowercase(to_utf8(path.extension())));
 
-        // X2 Attributes
-        for(auto const &pair : attributes) {
-            std::string k = to_lowercase(pair.first);
-            if(k == ".filefunction" || k == "filefunction") {
-                std::string v(to_lowercase(pair.second));
-                if(v.contains("copper")) {
-                    if(v.contains("top")) {
-                        return copper_top;
-                    }
-                    if(v.contains("bot")) {
-                        return copper_bottom;
-                    }
-                    // Find the L## bit
-                    std::vector<std::string_view> tokens;
-                    tokenize(v, tokens, ",", tokenize_remove_empty);
-                    for(auto token : tokens) {
-                        if(tolower(token[0]) == 'l') {
-                            auto n = get_uint(token.substr(1));
-                            if(n.has_value()) {
-                                return (type_t)((int)copper_inner + n.value());
+        // X2 Attributes (immutable TF file_attributes take priority; fall back to attributes)
+        auto check_attrs = [](std::map<std::string, std::string> const &attr_map) -> std::optional<type_t> {
+            for(auto const &pair : attr_map) {
+                std::string k = to_lowercase(pair.first);
+                if(k == ".filefunction" || k == "filefunction") {
+                    std::string v(to_lowercase(pair.second));
+                    if(v.contains("copper")) {
+                        if(v.contains("top")) {
+                            return copper_top;
+                        }
+                        if(v.contains("bot")) {
+                            return copper_bottom;
+                        }
+                        // Find the L## bit
+                        std::vector<std::string_view> tokens;
+                        tokenize(v, tokens, ",", tokenize_remove_empty);
+                        for(auto token : tokens) {
+                            if(!token.empty() && std::tolower(static_cast<unsigned char>(token[0])) == 'l') {
+                                auto n = get_uint(token.substr(1));
+                                if(n.has_value() && n.value() < 1000) {
+                                    return (type_t)((int)copper_inner + n.value());
+                                }
                             }
                         }
+                        return copper_inner;
                     }
-                    return copper_inner;
-                }
-                if(v.contains("paste")) {
-                    if(v.contains("bot")) {
-                        return paste_bottom;
+                    if(v.contains("paste")) {
+                        if(v.contains("bot")) {
+                            return paste_bottom;
+                        }
+                        return paste_top;
                     }
-                    return paste_top;
-                }
-                if(v.contains("legend") || v.contains("silk")) {
-                    if(v.contains("bot")) {
-                        return overlay_bottom;
+                    if(v.contains("legend") || v.contains("silk")) {
+                        if(v.contains("bot")) {
+                            return overlay_bottom;
+                        }
+                        return overlay_top;
                     }
-                    return overlay_top;
-                }
-                if(v.contains("soldermask")) {
-                    if(v.contains("bot")) {
-                        return soldermask_bottom;
+                    if(v.contains("soldermask")) {
+                        if(v.contains("bot")) {
+                            return soldermask_bottom;
+                        }
+                        return soldermask_top;
                     }
-                    return soldermask_top;
-                }
-                if(v.contains("drill")) {
-                    return drill;
-                }
-                if(v.contains("other")) {
-                    return other;
-                }
-                if(v.contains("pads")) {
-                    return pads;
-                }
-                if(v.contains("vcut")) {
-                    return vcut;
-                }
-                if(v.contains("keepout")) {
-                    return keepout;
-                }
-                if(v.contains("outline")) {
-                    return outline;
-                }
-                if(v.contains("profile")) {
-                    return outline;
+                    if(v.contains("drill")) {
+                        return drill;
+                    }
+                    if(v.contains("other")) {
+                        return other;
+                    }
+                    if(v.contains("pads")) {
+                        return pads;
+                    }
+                    if(v.contains("vcut")) {
+                        return vcut;
+                    }
+                    if(v.contains("keepout")) {
+                        return keepout;
+                    }
+                    if(v.contains("outline")) {
+                        return outline;
+                    }
+                    if(v.contains("profile")) {
+                        return outline;
+                    }
                 }
             }
+            return std::nullopt;
+        };
+        if(auto t = check_attrs(file_attributes); t.has_value()) {
+            return t.value();
+        }
+        if(auto t = check_attrs(attributes); t.has_value()) {
+            return t.value();
         }
 
         // Filename Patterns
@@ -490,7 +486,7 @@ namespace gerber_lib
         // Protel inner layers are a hassle (.g2, .g3, .g12 etc)
         if(extension.size() > 2 && extension[1] == 'g') {
             auto n = get_uint(std::string_view(extension).substr(2));
-            if(n.has_value()) {
+            if(n.has_value() && n.value() < 1000) {
                 return (type_t)((int)copper_inner + n.value());
             }
         }
@@ -502,24 +498,6 @@ namespace gerber_lib
             if(name.contains("bottom")) {
                 return overlay_bottom;
             }
-        }
-
-        if(name.contains("gnd") || name.contains("pwr")) {
-            if(name.contains("top")) {
-                return copper_top;
-            }
-            if(name.contains("bottom")) {
-                return copper_bottom;
-            }
-            return copper_inner;
-        }
-
-        if(name.contains("top")) {
-            return copper_top;
-        }
-
-        if(name.contains("bottom")) {
-            return copper_bottom;
         }
 
         if(name.contains("smtop")) {
@@ -546,6 +524,24 @@ namespace gerber_lib
             if(name.contains("bottom")) {
                 return paste_bottom;
             }
+        }
+
+        if(name.contains("gnd") || name.contains("pwr")) {
+            if(name.contains("top")) {
+                return copper_top;
+            }
+            if(name.contains("bottom")) {
+                return copper_bottom;
+            }
+            return copper_inner;
+        }
+
+        if(name.contains("top")) {
+            return copper_top;
+        }
+
+        if(name.contains("bottom")) {
+            return copper_bottom;
         }
 
         // JLCPCB production files
@@ -579,7 +575,7 @@ namespace gerber_lib
         // "l###" is inner layer
         if(!name.empty() && name[0] == 'l') {
             auto n = get_uint(std::string_view(name).substr(1));
-            if(n.has_value()) {
+            if(n.has_value() && n.value() < 1000) {
                 return (type_t)((int)copper_inner + n.value());
             }
         }
@@ -606,8 +602,18 @@ namespace gerber_lib
 
     void gerber_file::cleanup()
     {
+        file_attributes.clear();
         attributes.clear();
+        comments.clear();
+        entities.clear();
         filename = std::string{};
+        layer_type = layer::unknown;
+        aperture_matrix = matrix::identity();
+        knockout_measure = false;
+        knockout_level = nullptr;
+        state = {};
+        image.info = {};
+        image.format = {};
         image.cleanup();
         stats.cleanup();
     }
@@ -662,11 +668,14 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    void gerber_file::add_trailing_zeros_x(int length, int *coordinate) const
+    void gerber_file::add_trailing_zeros_x(int length, int64_t *coordinate) const
     {
         if(image.format.omit_zeros == omit_zeros_trailing) {
             int omitted_value = image.format.integral_part_x + image.format.decimal_part_x - length;
             for(int x = 0; x < omitted_value; x++) {
+                if(*coordinate > INT64_MAX / 10 || *coordinate < INT64_MIN / 10) {
+                    break;
+                }
                 *coordinate *= 10;
             }
         }
@@ -674,11 +683,14 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    void gerber_file::add_trailing_zeros_y(int length, int *coordinate) const
+    void gerber_file::add_trailing_zeros_y(int length, int64_t *coordinate) const
     {
         if(image.format.omit_zeros == omit_zeros_trailing) {
             int omitted_value = image.format.integral_part_y + image.format.decimal_part_y - length;
             for(int x = 0; x < omitted_value; x++) {
+                if(*coordinate > INT64_MAX / 10 || *coordinate < INT64_MIN / 10) {
+                    break;
+                }
                 *coordinate *= 10;
             }
         }
@@ -723,6 +735,7 @@ namespace gerber_lib
             stats.g4 += 1;
             std::string comment;
             CHECK(reader.read_until(&comment, '*'));
+            comments.push_back(comment);
             LOG_VERBOSE("Comment({}): {}", reader.line_number, comment);
         } break;
 
@@ -767,12 +780,14 @@ namespace gerber_lib
 
         // Specify inches - Deprecated.
         case 70:
+            state.net_state = new gerber_net_state(&image);
             state.net_state->unit = unit_inch;
             stats.g70 += 1;
             break;
 
         // Specify millimeters  - Deprecated.
         case 71:
+            state.net_state = new gerber_net_state(&image);
             state.net_state->unit = unit_millimeter;
             stats.g71 += 1;
             break;
@@ -850,7 +865,6 @@ namespace gerber_lib
                 stats.error(reader, error_bad_aperture_number, "D{} out of bounds", code);
                 stats.d_code_errors += 1;
             }
-            state.changed(false);
             break;
         }
         return ok;
@@ -858,7 +872,7 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    bool gerber_file::parse_m_code()
+    gerber_error_code gerber_file::parse_m_code(bool &done)
     {
         LOG_CONTEXT("M_code", info);
 
@@ -872,21 +886,25 @@ namespace gerber_lib
         case 0:
             // 'optional stop', same as M02
             stats.m0 += 1;
-            return true;
+            done = true;
+            return ok;
 
         case 1:
             // no effect
             stats.m1 += 1;
-            return false;
+            done = false;
+            return ok;
 
         case 2:
             // M02 - end of file
             stats.m2 += 1;
-            return true;
+            done = true;
+            return ok;
 
         default:
             stats.error(reader, error_invalid_code);
-            return false;
+            done = false;
+            return ok;
         }
     }
 
@@ -933,39 +951,25 @@ namespace gerber_lib
             case 'AD': {
                 auto aperture = std::make_unique<gerber_aperture>();
 
-                if(parse_aperture_definition(aperture.get(), &image, unit_scale) == ok) {
+                CHECK(parse_aperture_definition(aperture.get(), &image, unit_scale));
 
-                    LOG_DEBUG("AD {}", *aperture);
+                LOG_DEBUG("AD {}", *aperture);
 
-                    int aperture_number = aperture->aperture_number;
+                int aperture_number = aperture->aperture_number;
 
-                    if(aperture_number >= 0 && aperture_number <= max_num_apertures) {
-
-                        aperture->unit = state.net_state->unit;
-
-                        if(image.apertures.contains(aperture_number)) {
-                            stats.error(reader, error_duplicate_aperture_number, "aperture {} already defined, overwriting", aperture_number);
-                            delete image.apertures[aperture_number];
-                            // image.apertures.erase(aperture_number);
-                        }
-
-                        image.apertures[aperture_number] = aperture.release();
-
-                        // stats.add_aperture(-1, aperture_number, aperture->aperture_type, aperture->parameters);
-                        stats.add_new_d_list(aperture_number);
-
-                        if(aperture_number < min_aperture) {
-                            stats.error(reader, error_bad_aperture_number, "{}, must be >= {}, using {}", aperture_number, min_aperture, min_aperture);
-                            aperture_number = min_aperture;
-                        }
-                        LOG_DEBUG("Set net aperture to {}", aperture_number);
-                        net->aperture = aperture_number;
-
-                    } else {
-
-                        return stats.error(reader, error_bad_aperture_number, "{}, must be >= {}, <= {}", aperture_number, 0, max_num_apertures);
-                    }
+                if(aperture_number < min_aperture || aperture_number > max_num_apertures) {
+                    return stats.error(reader, error_bad_aperture_number, "{}, must be >= {}, <= {}", aperture_number, min_aperture, max_num_apertures);
                 }
+
+                aperture->unit = state.net_state->unit;
+
+                if(image.apertures.contains(aperture_number)) {
+                    stats.error(reader, error_duplicate_aperture_number, "aperture {} already defined, overwriting", aperture_number);
+                    delete image.apertures[aperture_number];
+                }
+
+                image.apertures[aperture_number] = aperture.release();
+                stats.add_new_d_list(aperture_number);
 
             } break;
 
@@ -997,7 +1001,7 @@ namespace gerber_lib
 
             case 'TO': {
                 std::string obj_attr;
-                reader.read_until(&obj_attr, '*');
+                CHECK(reader.read_until(&obj_attr, '*'));
                 std::vector<std::string> tokens;
                 tokenize(obj_attr, tokens, ",", tokenize_keep_empty);
                 if(tokens.size() < 2) {
@@ -1011,7 +1015,7 @@ namespace gerber_lib
 
             case 'TD': {
                 std::string attribute_to_clear;
-                reader.read_until(&attribute_to_clear, '*');
+                CHECK(reader.read_until(&attribute_to_clear, '*'));
                 if(attribute_to_clear.empty()) {
                     LOG_DEBUG("Clear attribute dictionary");
                     attributes.clear();
@@ -1024,7 +1028,6 @@ namespace gerber_lib
                         attributes.erase(attribute_to_clear);
                     }
                 }
-                reader.rewind(1);
             } break;
 
                 //////////////////////////////////////////////////////////////////////
@@ -1082,7 +1085,7 @@ namespace gerber_lib
 
                     case 'N':
                         CHECK(reader.read_char(&c));
-                        if(isdigit(c)) {
+                        if(c >= '0' && c <= '9') {
                             image.format.sequence_number_limit = c - '0';
                             LOG_DEBUG("sequence_number_limit = {}", image.format.sequence_number_limit);
                         } else {
@@ -1092,7 +1095,7 @@ namespace gerber_lib
 
                     case 'G':
                         CHECK(reader.read_char(&c));
-                        if(isdigit(c)) {
+                        if(c >= '0' && c <= '9') {
                             image.format.general_function_limit = c - '0';
                             LOG_DEBUG("general_function_limit = {}", image.format.general_function_limit);
                         } else {
@@ -1102,7 +1105,7 @@ namespace gerber_lib
 
                     case 'D':
                         CHECK(reader.read_char(&c));
-                        if(isdigit(c)) {
+                        if(c >= '0' && c <= '9') {
                             image.format.plot_function_limit = c - '0';
                             LOG_DEBUG("plot_function_limit = {}", image.format.plot_function_limit);
                         } else {
@@ -1112,7 +1115,7 @@ namespace gerber_lib
 
                     case 'M':
                         CHECK(reader.read_char(&c));
-                        if(isdigit(c)) {
+                        if(c >= '0' && c <= '9') {
                             image.format.misc_function_limit = c - '0';
                             LOG_DEBUG("misc_function_limit = {}", image.format.misc_function_limit);
                         } else {
@@ -1172,7 +1175,8 @@ namespace gerber_lib
                 char c;
                 CHECK(reader.read_char(&c));
 
-                gerber_mirror_state mirror = mirror_state_none;
+                bool flip_a = false;
+                bool flip_b = false;
 
                 while(c != '*') {
 
@@ -1181,8 +1185,10 @@ namespace gerber_lib
                     case 'A':
                         CHECK(reader.read_char(&c));
                         if(c == '1') {
-                            mirror = mirror_state_flip_a;
-                        } else if(c != '0') {
+                            flip_a = true;
+                        } else if(c == '0') {
+                            flip_a = false;
+                        } else {
                             return stats.error(reader, error_invalid_mirror_state, "for axis A, expected [0|1], got {}", string_from_char(c));
                         }
                         break;
@@ -1190,12 +1196,10 @@ namespace gerber_lib
                     case 'B':
                         CHECK(reader.read_char(&c));
                         if(c == '1') {
-                            if(mirror == mirror_state_flip_a) {
-                                mirror = mirror_state_flip_ab;
-                            } else {
-                                mirror = mirror_state_flip_b;
-                            }
-                        } else if(c != '0') {
+                            flip_b = true;
+                        } else if(c == '0') {
+                            flip_b = false;
+                        } else {
                             return stats.error(reader, error_invalid_mirror_state, "for axis B, expected [0|1], got {}", string_from_char(c));
                         }
                         break;
@@ -1204,6 +1208,14 @@ namespace gerber_lib
                         return stats.error(reader, error_invalid_axis, "for MI, expected [A|B], got {}", string_from_char(c));
                     }
                     CHECK(reader.read_char(&c));
+                }
+                gerber_mirror_state mirror = mirror_state_none;
+                if(flip_a && flip_b) {
+                    mirror = mirror_state_flip_ab;
+                } else if(flip_a) {
+                    mirror = mirror_state_flip_a;
+                } else if(flip_b) {
+                    mirror = mirror_state_flip_b;
                 }
                 state.net_state->mirror_state = mirror;
                 LOG_DEBUG("Mirror state: {}", mirror);
@@ -1246,6 +1258,8 @@ namespace gerber_lib
 
             case 'OF': {
 
+                state.net_state = new gerber_net_state(&image);
+
                 char c;
                 CHECK(reader.read_char(&c));
 
@@ -1286,6 +1300,8 @@ namespace gerber_lib
                 // SF: scale factor
 
             case 'SF': {
+
+                state.net_state = new gerber_net_state(&image);
 
                 char c;
                 CHECK(reader.read_char(&c));
@@ -1581,8 +1597,8 @@ namespace gerber_lib
                         // This is a bordered knockout, so we need to start measuring the size of the area bordering all future components.
                         knockout_measure = true;
                         knockout_limit_min = { DBL_MAX, DBL_MAX };
-                        knockout_limit_max = { DBL_MIN, DBL_MIN };
-                        knockout_level = *state.level;    // Save a copy of this level for future access.
+                        knockout_limit_max = { -DBL_MAX, -DBL_MAX };
+                        knockout_level = state.level;    // Save pointer to this level for future update.
                         break;
 
                     default:
@@ -1615,6 +1631,9 @@ namespace gerber_lib
 
                     case 'X':
                         CHECK(reader.get_int(&i));
+                        if(i < 0) {
+                            return stats.error(reader, error_out_of_range, "SR X repeat count must be >= 0, got {}", i);
+                        }
                         if(i == 0) {
                             i = 1;
                         }
@@ -1623,6 +1642,9 @@ namespace gerber_lib
 
                     case 'Y':
                         CHECK(reader.get_int(&i));
+                        if(i < 0) {
+                            return stats.error(reader, error_out_of_range, "SR Y repeat count must be >= 0, got {}", i);
+                        }
                         if(i == 0) {
                             i = 1;
                         }
@@ -1631,12 +1653,12 @@ namespace gerber_lib
 
                     case 'I':
                         CHECK(reader.get_double(&d));
-                        state.level->step_and_repeat.distance.x = d;
+                        state.level->step_and_repeat.distance.x = d * unit_scale;
                         break;
 
                     case 'J':
                         CHECK(reader.get_double(&d));
-                        state.level->step_and_repeat.distance.y = d;
+                        state.level->step_and_repeat.distance.y = d * unit_scale;
                         break;
 
                     default:
@@ -1731,8 +1753,8 @@ namespace gerber_lib
         std::string attribute_name = tokens[0];
         std::string attribute_value = join(std::span(tokens.data() + 1, tokens.size() - 1), ",");
 
-        LOG_VERBOSE("Attribute:{}={}", attribute_name, attribute_value);
-        attributes[attribute_name] = attribute_value;
+        LOG_VERBOSE("File attribute:{}={}", attribute_name, attribute_value);
+        file_attributes[attribute_name] = attribute_value;
         return ok;
     }
 
@@ -1740,10 +1762,11 @@ namespace gerber_lib
 
     void gerber_file::update_knockout_measurements()
     {
-        if(knockout_measure) {
-            knockout_level.knockout.lower_left = knockout_limit_min;
-            knockout_level.knockout.size = knockout_limit_max.subtract(knockout_limit_min);
+        if(knockout_measure && knockout_level != nullptr) {
+            knockout_level->knockout.lower_left = knockout_limit_min;
+            knockout_level->knockout.size = knockout_limit_max.subtract(knockout_limit_min);
             knockout_measure = false;
+            knockout_level = nullptr;
         }
     }
 
@@ -1787,9 +1810,12 @@ namespace gerber_lib
             case 'P':
                 aperture->aperture_type = aperture_type_polygon;
                 break;
+            default:
+                break;
             }
+        }
+        if(aperture->aperture_type != aperture_type_none) {
             LOG_DEBUG("Aperture definition {} is a {}", aperture_id, aperture->aperture_type);
-
         } else {
             aperture->aperture_type = aperture_type_macro;
             for(gerber_aperture_macro *macro : cur_image->aperture_macros) {
@@ -1807,13 +1833,13 @@ namespace gerber_lib
         int parameter_index = 0;
         size_t token_count = tokens.size();
         for(size_t token_index = 1; token_index < token_count; ++token_index) {
-            if(parameter_index == max_num_aperture_parameters) {
-                LOG_ERROR("Parameter count {} exceeds max allowed ({})", parameter_index, max_num_aperture_parameters);
-                return error_excessive_macro_parameters;
-            }
             std::vector<std::string> parameters;
             tokenize(tokens[token_index], parameters, "Xx", tokenize_remove_empty);
             for(std::string const &s : parameters) {
+                if(parameter_index >= max_num_aperture_parameters) {
+                    LOG_ERROR("Parameter count {} exceeds max allowed ({})", parameter_index, max_num_aperture_parameters);
+                    return error_excessive_macro_parameters;
+                }
                 auto value = double_from_string_view(s);
                 if(!value.has_value()) {
                     LOG_ERROR("Invalid number in aperture parameters: \"{}\" ({})", s, (int)value.error());
@@ -1953,15 +1979,20 @@ namespace gerber_lib
         } break;
 
         case aperture_type_macro_polygon: {
-            size_t num_sides = static_cast<size_t>(macro.parameters[polygon_number_of_sides]);
+            FAIL_IF(macro.parameters.size() < polygon_num_parameters, error_bad_parameter_count);
+            double raw_sides = macro.parameters[polygon_number_of_sides];
+            if(!std::isfinite(raw_sides) || raw_sides < 3.0 || raw_sides > 12.0) {
+                return error_out_of_range;
+            }
+            size_t num_sides = static_cast<size_t>(raw_sides);
             double diameter = macro.parameters[polygon_diameter];
             double rotation = macro.parameters[polygon_rotation];
             vec2d offset{ macro.parameters[polygon_centre_x], macro.parameters[polygon_centre_y] };
-            matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, offset));
-            apm = matrix::multiply(apm, matrix::translate(net->end));
+            // Gerber spec: macro primitive rotation is around macro origin (0, 0)
+            matrix apm = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
+            points.clear();
             points.reserve(num_sides);
-            points.emplace_back(diameter / 2.0 + offset.x, offset.y, aperture_matrix);
-            for(size_t i = 1; i < num_sides; ++i) {
+            for(size_t i = 0; i < num_sides; ++i) {
                 double angle = i * M_PI * 2.0 / num_sides;
                 double x = cos(angle) * diameter / 2.0 + offset.x;
                 double y = sin(angle) * diameter / 2.0 + offset.y;
@@ -1979,10 +2010,9 @@ namespace gerber_lib
             if(num_points * 2 + outline_rotation >= macro.parameters.size()) {
                 return error_bad_outline_points_data;
             }
-            vec2d offset{ macro.parameters[outline_first_x], macro.parameters[outline_first_y] };
             double rotation = macro.parameters[num_points * 2 + outline_rotation];
-            matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, offset));
-            apm = matrix::multiply(apm, matrix::translate(net->end));
+            // Gerber spec: outline rotation is around macro origin (0, 0)
+            matrix apm = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
             points.clear();
             points.reserve(num_points + 1);
             for(size_t p = 0; p <= num_points; ++p) {
@@ -1993,53 +2023,56 @@ namespace gerber_lib
         } break;
 
         case aperture_type_macro_line20: {
+            FAIL_IF(macro.parameters.size() < line_20_num_parameters, error_bad_parameter_count);
             vec2d start{ macro.parameters[line_20_start_x], macro.parameters[line_20_start_y] };
             vec2d end{ macro.parameters[line_20_end_x], macro.parameters[line_20_end_y] };
-            double width = macro.parameters[line_20_line_width] / 2.0;
-            if(width != 0.0) {
+            double half_width = macro.parameters[line_20_line_width] / 2.0;
+            if(half_width != 0.0) {
+                vec2d dir = end.subtract(start);
+                double len = dir.length();
+                vec2d perp = (len > 0.0) ? vec2d{ -dir.y / len * half_width, dir.x / len * half_width } : vec2d{ 0.0, half_width };
                 double rotation = macro.parameters[line_20_rotation];
-                matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, { net->end.x + start.x, net->end.y + start.y }));
+                matrix apm = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
                 points.clear();
                 points.reserve(4);
-                points.emplace_back(net->end.x + start.x + width, net->end.y + start.y - width, apm);
-                points.emplace_back(net->end.x + start.x + width, net->end.y + start.y + width, apm);
-                points.emplace_back(net->end.x + end.x - width, net->end.y + end.y - width, apm);
-                points.emplace_back(net->end.x + end.x - width, net->end.y + end.y + width, apm);
+                points.emplace_back(start.x - perp.x, start.y - perp.y, apm);
+                points.emplace_back(end.x - perp.x, end.y - perp.y, apm);
+                points.emplace_back(end.x + perp.x, end.y + perp.y, apm);
+                points.emplace_back(start.x + perp.x, start.y + perp.y, apm);
             }
         } break;
 
         case aperture_type_macro_line21: {
+            FAIL_IF(macro.parameters.size() < line_21_num_parameters, error_bad_parameter_count);
             double rotation = macro.parameters[line_21_rotation];
             double width = macro.parameters[line_21_line_width] / 2.0;
             double height = macro.parameters[line_21_line_height] / 2.0;
             if(width != 0.0 && height != 0.0) {
                 vec2d offset{ macro.parameters[line_21_centre_x], macro.parameters[line_21_centre_y] };
-                matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, offset));
-                apm = matrix::multiply(apm, matrix::translate(net->end));
+                matrix apm = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
                 points.clear();
                 points.reserve(4);
-                points.emplace_back(-width, -height, apm);
-                points.emplace_back(+width, -height, apm);
-                points.emplace_back(+width, +height, apm);
-                points.emplace_back(-width, +height, apm);
+                points.emplace_back(offset.x - width, offset.y - height, apm);
+                points.emplace_back(offset.x + width, offset.y - height, apm);
+                points.emplace_back(offset.x + width, offset.y + height, apm);
+                points.emplace_back(offset.x - width, offset.y + height, apm);
             }
         } break;
 
         case aperture_type_macro_line22: {
+            FAIL_IF(macro.parameters.size() < line_22_num_parameters, error_bad_parameter_count);
             double rotation = macro.parameters[line_22_rotation];
             double width = macro.parameters[line_22_line_width];
             double height = macro.parameters[line_22_line_height];
             if(width != 0.0 && height != 0.0) {
                 vec2d offset{ macro.parameters[line_22_lower_left_x], macro.parameters[line_22_lower_left_y] };
-                matrix apm = matrix::multiply(aperture_matrix, matrix::rotate_around(rotation, offset));
-                double llx = net->end.x + offset.x;
-                double lly = net->end.y + offset.y;
+                matrix apm = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
                 points.clear();
                 points.reserve(4);
-                points.emplace_back(llx, lly, apm);
-                points.emplace_back(llx + width, lly, apm);
-                points.emplace_back(llx + width, lly + height, apm);
-                points.emplace_back(llx, lly + height, apm);
+                points.emplace_back(offset.x, offset.y, apm);
+                points.emplace_back(offset.x + width, offset.y, apm);
+                points.emplace_back(offset.x + width, offset.y + height, apm);
+                points.emplace_back(offset.x, offset.y + height, apm);
             }
         } break;
 
@@ -2072,7 +2105,7 @@ namespace gerber_lib
 
         double unit_scale;
 
-        int coordinate{};
+        int64_t coordinate{};
 
         vec2d scale;
         vec2d center;
@@ -2109,50 +2142,40 @@ namespace gerber_lib
             } break;
 
             case 'M': {
-                done = parse_m_code();
+                CHECK(parse_m_code(done));
             } break;
 
             case 'X': {
                 stats.x_count += 1;
                 size_t length = 0;
-                CHECK(reader.get_int(&coordinate, &length));
+                CHECK(reader.get_int64(&coordinate, &length));
                 add_trailing_zeros_x(static_cast<int>(length), &coordinate);
                 if(image.format.coordinate == coordinate_incremental) {
-                    if(coordinate != 0) {
-                        state.current_x += coordinate;
-                        state.changed();
-                    }
+                    state.current_x += coordinate;
                 } else {
-                    if(state.current_x != coordinate) {
-                        state.current_x = coordinate;
-                        state.changed();
-                    }
+                    state.current_x = coordinate;
                 }
+                state.changed();
             } break;
 
             case 'Y': {
                 stats.y_count += 1;
                 size_t length = 0;
-                CHECK(reader.get_int(&coordinate, &length));
+                CHECK(reader.get_int64(&coordinate, &length));
                 add_trailing_zeros_y(static_cast<int>(length), &coordinate);
                 if(image.format.coordinate == coordinate_incremental) {
-                    if(coordinate != 0) {
-                        state.current_y += coordinate;
-                        state.changed();
-                    }
+                    state.current_y += coordinate;
                 } else {
-                    if(state.current_y != coordinate) {
-                        state.current_y = coordinate;
-                        state.changed();
-                    }
+                    state.current_y = coordinate;
                 }
+                state.changed();
                 // LOG_DEBUG("Y: X = {}, Y = {}", state.current_x, state.current_y);
             } break;
 
             case 'I': {
                 stats.i_count += 1;
                 size_t length = 0;
-                CHECK(reader.get_int(&coordinate, &length));
+                CHECK(reader.get_int64(&coordinate, &length));
                 add_trailing_zeros_x(static_cast<int>(length), &coordinate);
                 state.center_x = coordinate;
                 // LOG_DEBUG("CX = {}", state.center_x);
@@ -2162,7 +2185,7 @@ namespace gerber_lib
             case 'J': {
                 stats.j_count += 1;
                 size_t length = 0;
-                CHECK(reader.get_int(&coordinate, &length));
+                CHECK(reader.get_int64(&coordinate, &length));
                 add_trailing_zeros_y(static_cast<int>(length), &coordinate);
                 state.center_y = coordinate;
                 // LOG_DEBUG("CY = {}", state.center_y);
@@ -2272,15 +2295,16 @@ namespace gerber_lib
 
                 case interpolation_clockwise_circular:
                 case interpolation_counterclockwise_circular: {
-                    bool cw = state.interpolation == interpolation_clockwise_circular;
-                    CHECK(calculate_arc(net, state.is_multi_quadrant, cw, center));
+                    if(state.aperture_state == aperture_state_on && (state.center_x != 0 || state.center_y != 0)) {
+                        bool cw = state.interpolation == interpolation_clockwise_circular;
+                        CHECK(calculate_arc(net, state.is_multi_quadrant, cw, center));
+                    }
                 } break;
 
                 case interpolation_region_start: {
                     state.aperture_state = aperture_state_on;    // Aperure state set to on for polygon areas.
                     state.region_start_node = net;               // To be able to get back and fill in number of polygon corners.
                     state.is_region_fill = true;
-                    state.current_aperture = 0;
                     region_points = 0;
                     bounding_box = whole_box;
                 } break;
@@ -2516,16 +2540,16 @@ namespace gerber_lib
                                     knockout_limit_min.x = bounding_box.min_pos.x;
                                 }
 
-                                if(bounding_box.max_pos.y < knockout_limit_min.y) {
-                                    knockout_limit_min.y = bounding_box.max_pos.y;
+                                if(bounding_box.min_pos.y < knockout_limit_min.y) {
+                                    knockout_limit_min.y = bounding_box.min_pos.y;
                                 }
 
                                 if(bounding_box.max_pos.x + repeat_offset.x > knockout_limit_max.x) {
                                     knockout_limit_max.x = bounding_box.max_pos.x + repeat_offset.x;
                                 }
 
-                                if(bounding_box.min_pos.y + repeat_offset.y > knockout_limit_max.y) {
-                                    knockout_limit_max.y = bounding_box.min_pos.y + repeat_offset.y;
+                                if(bounding_box.max_pos.y + repeat_offset.y > knockout_limit_max.y) {
+                                    knockout_limit_max.y = bounding_box.max_pos.y + repeat_offset.y;
                                 }
                             }
 
@@ -2589,20 +2613,37 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::fill_polygon(gerber_draw_interface const &drawer, double diameter, int num_sides, double angle_degrees) const
+    gerber_error_code gerber_file::fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees) const
     {
-        LOG_DEBUG("fill_polygon");
-        (void)drawer;
-        (void)diameter;
-        (void)num_sides;
-        (void)angle_degrees;
-        return ok;
+        if(num_sides < 3 || num_sides > 12 || diameter <= 0.0) {
+            return error_bad_parameter_count;
+        }
+        double radius = diameter / 2.0;
+        double start_rad = deg_2_rad(angle_degrees);
+        std::vector<vec2d> pts;
+        pts.reserve(static_cast<size_t>(num_sides));
+        for(int i = 0; i < num_sides; ++i) {
+            double a = start_rad + i * M_PI * 2.0 / num_sides;
+            pts.emplace_back(net->end.x + cos(a) * radius, net->end.y + sin(a) * radius);
+        }
+        std::vector<gerber_draw_element> elements;
+        elements.reserve(static_cast<size_t>(num_sides));
+        for(int i = 0; i < num_sides; ++i) {
+            elements.emplace_back(pts[i], pts[(i + 1) % num_sides]);
+        }
+        return drawer.fill_elements(elements.data(), elements.size(), net->level->polarity, net);
     }
 
     //////////////////////////////////////////////////////////////////////
 
     gerber_error_code gerber_file::draw_macro(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture const *const macro_aperture) const
     {
+        auto resolve_polarity = [net](double exposure) -> gerber_polarity {
+            bool prim_dark = fabs(exposure) >= 0.01;
+            bool level_clear = (net != nullptr && net->level != nullptr && net->level->polarity == polarity_clear);
+            return (prim_dark != level_clear) ? polarity_dark : polarity_clear;
+        };
+
         for(auto m : macro_aperture->macro_parameters_list) {
 
             switch(m->aperture_type) {
@@ -2616,10 +2657,7 @@ namespace gerber_lib
                 if(m->parameters.size() == circle_num_parameters) {
                     rotation = m->parameters[circle_rotation];
                 }
-                gerber_polarity polarity{ polarity_dark };
-                if(exposure < 0.01) {
-                    polarity = polarity_clear;
-                }
+                gerber_polarity polarity = resolve_polarity(exposure);
                 vec2d pos(m->parameters[circle_centre_x], m->parameters[circle_centre_y]);
                 matrix mat = matrix::rotate(rotation);
                 mat = matrix::multiply(mat, matrix::translate(net->end));
@@ -2641,6 +2679,7 @@ namespace gerber_lib
 
             case aperture_type_macro_outline: {
                 FAIL_IF(m->parameters.size() < outline_num_parameters, error_bad_parameter_count);
+                gerber_polarity polarity = resolve_polarity(m->parameters[outline_exposure]);
                 std::vector<vec2d> points;
                 CHECK(get_aperture_points(*m, net, points));
                 std::vector<gerber_draw_element> e;
@@ -2648,78 +2687,71 @@ namespace gerber_lib
                     e.emplace_back(points[i], points[i + 1]);
                 }
                 if(!e.empty()) {
-                    CHECK(drawer.fill_elements(e.data(), e.size(), polarity_dark, net));
+                    CHECK(drawer.fill_elements(e.data(), e.size(), polarity, net));
                 }
                 break;
             }
 
             case aperture_type_macro_polygon: {
                 FAIL_IF(m->parameters.size() < polygon_num_parameters, error_bad_parameter_count);
+                gerber_polarity polarity = resolve_polarity(m->parameters[polygon_exposure]);
+                std::vector<vec2d> points;
+                CHECK(get_aperture_points(*m, net, points));
+                if(points.size() >= 3) {
+                    std::vector<gerber_draw_element> e;
+                    e.reserve(points.size());
+                    for(size_t i = 0; i < points.size(); ++i) {
+                        e.emplace_back(points[i], points[(i + 1) % points.size()]);
+                    }
+                    CHECK(drawer.fill_elements(e.data(), e.size(), polarity, net));
+                }
             } break;
 
             case aperture_type_macro_line20: {
                 FAIL_IF(m->parameters.size() < line_20_num_parameters, error_bad_parameter_count);
-                vec2d start{ m->parameters[line_20_start_x], m->parameters[line_20_start_y] };
-                vec2d end{ m->parameters[line_20_end_x], m->parameters[line_20_end_y] };
-                double width = m->parameters[line_20_line_width];
-                if(width == 0) {
-                    break;
+                gerber_polarity polarity = resolve_polarity(m->parameters[line_20_exposure]);
+                std::vector<vec2d> points;
+                CHECK(get_aperture_points(*m, net, points));
+                if(points.size() == 4) {
+                    gerber_draw_element e[4];
+                    e[0] = gerber_draw_element(points[0], points[1]);
+                    e[1] = gerber_draw_element(points[1], points[2]);
+                    e[2] = gerber_draw_element(points[2], points[3]);
+                    e[3] = gerber_draw_element(points[3], points[0]);
+                    CHECK(drawer.fill_elements(e, 4, polarity, net));
                 }
-                double w2 = width / 2;
-                double rotation = m->parameters[line_20_rotation];
-
-                matrix mat = matrix::rotate(rotation);
-                mat = matrix::multiply(mat, matrix::translate(net->end));
-                // transform_points(mat, points);
-
-                std::array points = { vec2d{ start.x, start.y - w2, mat },    //
-                                      vec2d{ end.x, start.y - w2, mat },      //
-                                      vec2d{ end.x, start.y + w2, mat },      //
-                                      vec2d{ start.x, start.y + w2, mat } };
-
-
-                gerber_draw_element e[4];
-                e[0] = gerber_draw_element(points[0], points[3]);
-                e[1] = gerber_draw_element(points[3], points[2]);
-                e[2] = gerber_draw_element(points[2], points[1]);
-                e[3] = gerber_draw_element(points[1], points[0]);
-                CHECK(drawer.fill_elements(e, 4, polarity_dark, net));
                 break;
             }
 
             case aperture_type_macro_line21: {
                 FAIL_IF(m->parameters.size() < line_21_num_parameters, error_bad_parameter_count);
-                double x = m->parameters[line_21_centre_x];
-                double y = m->parameters[line_21_centre_y];
-                double w = m->parameters[line_21_line_width];
-                double h = m->parameters[line_21_line_height];
-                if(w == 0 || h == 0) {
-                    break;
+                gerber_polarity polarity = resolve_polarity(m->parameters[line_21_exposure]);
+                std::vector<vec2d> points;
+                CHECK(get_aperture_points(*m, net, points));
+                if(points.size() == 4) {
+                    gerber_draw_element e[4];
+                    e[0] = gerber_draw_element(points[0], points[1]);
+                    e[1] = gerber_draw_element(points[1], points[2]);
+                    e[2] = gerber_draw_element(points[2], points[3]);
+                    e[3] = gerber_draw_element(points[3], points[0]);
+                    CHECK(drawer.fill_elements(e, 4, polarity, net));
                 }
-
-                double rotation = m->parameters[line_21_rotation];
-                double w2 = w / 2;
-                double h2 = h / 2;
-
-                matrix mat = matrix::rotate(rotation);
-                mat = matrix::multiply(mat, matrix::translate(net->end));
-
-                std::array points = { vec2d({ x - w2, y - h2 }, mat),      //
-                                      vec2d({ x + w2, y - h2 }, mat),      //
-                                      vec2d({ x + w2, y + h2 }, mat),      //
-                                      vec2d({ x - w2, y + h2 }, mat) };    //
-
-                gerber_draw_element e[4];
-                e[0] = gerber_draw_element(points[0], points[3]);
-                e[1] = gerber_draw_element(points[3], points[2]);
-                e[2] = gerber_draw_element(points[2], points[1]);
-                e[3] = gerber_draw_element(points[1], points[0]);
-                CHECK(drawer.fill_elements(e, 4, polarity_dark, net));
                 break;
             }
 
             case aperture_type_macro_line22: {
                 FAIL_IF(m->parameters.size() < line_22_num_parameters, error_bad_parameter_count);
+                gerber_polarity polarity = resolve_polarity(m->parameters[line_22_exposure]);
+                std::vector<vec2d> points;
+                CHECK(get_aperture_points(*m, net, points));
+                if(points.size() == 4) {
+                    gerber_draw_element e[4];
+                    e[0] = gerber_draw_element(points[0], points[1]);
+                    e[1] = gerber_draw_element(points[1], points[2]);
+                    e[2] = gerber_draw_element(points[2], points[3]);
+                    e[3] = gerber_draw_element(points[3], points[0]);
+                    CHECK(drawer.fill_elements(e, 4, polarity, net));
+                }
             } break;
             default:
                 LOG_FATAL("Bad aperture type: {}", m->aperture_type);
@@ -2897,7 +2929,9 @@ namespace gerber_lib
                 // no overlap, just draw the inner, outer and end caps
                 add_arc(pos, outer_radius, start_angle, end_angle);
                 add_arc(end_pos, r, end_angle, end_angle + 180);
-                add_arc(pos, inner_radius, end_angle, start_angle);
+                if(inner_radius > 0.0) {
+                    add_arc(pos, inner_radius, end_angle, start_angle);
+                }
                 add_arc(start_pos, r, start_angle - 180, start_angle);
 
             } else {
@@ -2906,7 +2940,8 @@ namespace gerber_lib
                 double mid_angle = (start_radians + end_radians) / 2;
 
                 double mid_angle_90 = mid_angle + M_PI / 2;
-                double theta = acos(sqrt(l_squared) / 2 / r);
+                double cos_theta = (r > 0.0) ? std::clamp(sqrt(l_squared) / (2.0 * r), -1.0, 1.0) : 1.0;
+                double theta = acos(cos_theta);
 
                 double inner_angle = mid_angle_90 - theta;
                 double outer_angle = mid_angle_90 + theta;
@@ -3219,11 +3254,11 @@ namespace gerber_lib
                         case aperture_type_polygon: {
 
                             if(!should_hide(hide_element_polygons)) {
-                                FAIL_IF(aperture->parameters.size() < 5, error_bad_parameter_count);
-                                double p0 = static_cast<float>(aperture->parameters[0]);
-                                double p1 = static_cast<float>(aperture->parameters[1]);
-                                double p2 = static_cast<float>(aperture->parameters[2]);
-                                CHECK(fill_polygon(drawer, p0, static_cast<int>(p1), p2));
+                                FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
+                                double p0 = aperture->parameters[0];
+                                double p1 = aperture->parameters[1];
+                                double p2 = aperture->parameters.size() >= 3 ? aperture->parameters[2] : 0.0;
+                                CHECK(fill_polygon(drawer, net, p0, static_cast<int>(p1), p2));
                                 // DrawAperatureHole(path, p3, p4);
                             }
                         } break;

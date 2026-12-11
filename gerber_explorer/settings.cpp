@@ -13,14 +13,20 @@ LOG_CONTEXT("settings", debug);
 
 void settings_t::save(std::filesystem::path const &path)
 {
-    nlohmann::json json;
-    to_json(json);
+    try {
+        nlohmann::json json;
+        to_json(json);
 
-    std::ofstream save(path);
-    if(save.good()) {
-        save << json.dump(4);
+        std::ofstream save(path);
+        if(save.good()) {
+            save << json.dump(4);
+        } else {
+            LOG_ERROR("Failed to open settings file for writing");
+        }
+        save.close();
+    } catch(std::exception const &e) {
+        LOG_ERROR("Failed to save settings: {}", e.what());
     }
-    save.close();
 }
 
 //////////////////////////////////////////////////////////////////////

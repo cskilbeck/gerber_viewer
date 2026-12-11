@@ -108,11 +108,17 @@ namespace
 
     rect correct_aspect_ratio(double new_aspect_ratio, rect const &r, aspect_ratio_correction correction)
     {
-        bool dir = r.aspect_ratio() > new_aspect_ratio;
+        if(new_aspect_ratio <= 0.0 || !std::isfinite(new_aspect_ratio)) {
+            return r;
+        }
+        vec2d n = r.size().scale(0.5);
+        if(n.x <= 0.0 && n.y <= 0.0) {
+            return r;
+        }
+        bool dir = (n.y > 0.0) ? (r.aspect_ratio() > new_aspect_ratio) : true;
         if(correction == aspect_expand) {
             dir = !dir;
         }
-        vec2d n = r.size().scale(0.5);
         if(dir) {
             n.x = n.y * new_aspect_ratio;
         } else {
@@ -345,6 +351,9 @@ void gerber_explorer::zoom_to_rect(rect const &zoom_rect, double border_ratio)
 
 void gerber_explorer::zoom_at_point(vec2d const &zoom_pos, double zoom_scale)
 {
+    if(view_rect.width() <= 0.0 || view_rect.height() <= 0.0) {
+        return;
+    }
     double const min_dimension = 0.00254;    // min view w/h is 2.54 microns (= 0.0001 inches = 0.1 thousandths)
     double const max_dimension = 10000.0;    // max view w/h is 10 meters
 
@@ -765,6 +774,10 @@ void gerber_explorer::load_settings(std::filesystem::path const &path)
 {
     if(settings.load(path)) {
         LOG_DEBUG("Settings loaded...");
+        settings.board_view = std::clamp(settings.board_view, 0, board_view_num_views - 1);
+        settings.tesselation_quality = std::clamp(settings.tesselation_quality, 0, static_cast<int>(tesselation_quality::num_qualities) - 1);
+        settings.units = (settings.units == settings::units_inch) ? settings::units_inch : settings::units_mm;
+        settings.multisamples = std::clamp(settings.multisamples, 1, 8);
         window_state.width = settings.window_width;
         window_state.height = settings.window_height;
         window_state.x = settings.window_xpos;
@@ -885,7 +898,6 @@ void gerber_explorer::set_mouse_mode(mouse_drag_action action)
     switch(action) {
 
     case mouse_drag_none:
-        zoom_anim = mouse_mode == mouse_drag_zoom_select;
         set_input_mode_cursor_normal();
         set_cursor(measure_mode ? crosshair_cursor : nullptr);
         break;
@@ -1044,7 +1056,7 @@ void gerber_explorer::file_open()
                     next_layer_color %= std::size(layer_colors);
                     // index -1 means try to determine from layer classification
                     add_gerber(settings::layer_t{ outPath, gpu::colorf4(layer_colors[next_layer_color]).to_string(), true, false, -1 });
-                    // NFD_FreePathU8(outPath);
+                    NFD_PathSet_FreePathU8(outPath);
                 }
             }
         }
@@ -1063,11 +1075,14 @@ void gerber_explorer::file_open()
 
 std::expected<std::filesystem::path, std::error_code> gerber_explorer::save_file_dialog(char const *filename)
 {
-    nfdu8char_t *path;
+    nfdu8char_t *path{ nullptr };
     nfdresult_t result = NFD_SaveDialogU8(&path, nullptr, 0, nullptr, filename);
     switch(result) {
-    case NFD_OKAY:
-        return { path };
+    case NFD_OKAY: {
+        std::filesystem::path result_path = path_from_utf8(path);
+        NFD_FreePathU8(path);
+        return result_path;
+    }
     case NFD_CANCEL:
         LOG_DEBUG("Cancelled");
         return std::unexpected(std::make_error_code(std::errc::operation_canceled));
@@ -1082,11 +1097,14 @@ std::expected<std::filesystem::path, std::error_code> gerber_explorer::save_file
 
 std::expected<std::filesystem::path, std::error_code> gerber_explorer::load_file_dialog()
 {
-    nfdu8char_t *path;
+    nfdu8char_t *path{ nullptr };
     nfdresult_t result = NFD_OpenDialogU8(&path, nullptr, 0, nullptr);
     switch(result) {
-    case NFD_OKAY:
-        return { path };
+    case NFD_OKAY: {
+        std::filesystem::path result_path = path_from_utf8(path);
+        NFD_FreePathU8(path);
+        return result_path;
+    }
     case NFD_CANCEL:
         LOG_DEBUG("Cancelled");
         return std::unexpected(std::make_error_code(std::errc::operation_canceled));
@@ -1202,7 +1220,7 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::s
 
     gerber_lib::gerber_file &g = layer->file;
     layer->index = layer_to_load.index;
-    layer->name = std::format("{}", std::filesystem::path(g.filename).filename().string());
+    layer->name = utf8_from_path(path_from_utf8(g.filename).filename());
     layer->visible = layer_to_load.visible;
     layer->clear_color = gpu::colors::black;
     layer->drawer = &layer->drawers[0];
@@ -1418,7 +1436,7 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
             return;
         }
         LOG_CONTEXT("export", debug);
-        LOG_INFO("Export {} as {}", l->name, filepath.string());
+        LOG_INFO("Export {} as {}", l->name, utf8_from_path(filepath));
         gerber_3d::gpu_3d_drawer drawer;
         drawer.init();
         drawer.tesselation_quality = quality;
@@ -1453,8 +1471,8 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
             clipper.Execute(ClipType::Difference, FillRule::NonZero, drawer.resolved_tree);
         }
         drawer.extrude(0.035);
-        drawer.export_stl(filepath.string());
-        LOG_INFO("Completed export to {}", filepath.string());
+        drawer.export_stl(filepath);
+        LOG_INFO("Completed export to {}", utf8_from_path(filepath));
     });
 }
 
@@ -1920,9 +1938,8 @@ void gerber_explorer::ui()
     }
     ImGui::End();
 
-    job_pool::pool_info info = pool.get_info();
-
 #ifdef _DEBUG
+    job_pool::pool_info info = pool.get_info();
     ImGui::Begin("Job Pool");
     {
         ImGui::Text("Active: %5zu, Queued: %5zu", info.active, info.queued);
@@ -2098,7 +2115,7 @@ void gerber_explorer::on_render()
         viewport_xpos = 0;
         viewport_ypos = 0;
         viewport_width = window_width;
-        viewport_width = window_height;
+        viewport_height = window_height;
     }
     viewport_rect = rect(vec2d(viewport_xpos, viewport_ypos), vec2d(viewport_xpos + viewport_width, viewport_ypos + viewport_height));
     viewport_size = viewport_rect.size();
@@ -2106,22 +2123,13 @@ void gerber_explorer::on_render()
     bool viewport_changed = viewport_rect.min_pos.x != old_viewport_rect.min_pos.x || viewport_rect.min_pos.y != old_viewport_rect.min_pos.y ||
                             viewport_rect.max_pos.x != old_viewport_rect.max_pos.x || viewport_rect.max_pos.y != old_viewport_rect.max_pos.y;
 
-    vec2d new_viewport_size;
-    new_viewport_size.x = viewport_width;
-    new_viewport_size.y = viewport_height;
-
-    vec2d scale_factor = new_viewport_size.divide(viewport_size);
-
-    vec2d new_view_size = view_rect.size().multiply(scale_factor);
-    view_rect.max_pos = view_rect.min_pos.add(new_view_size);
-
-    if(viewport_changed) {
+    if(viewport_changed && viewport_width > 0 && viewport_height > 0) {
         if(should_fit_to_viewport) {
             fit_to_viewport();
             view_rect = target_view_rect;
             zoom_anim = false;
-        } else {
-            // viewport dimensions changed, updated view_rect accordingly
+        } else if(old_viewport_rect.width() > 0 && old_viewport_rect.height() > 0) {
+            // viewport dimensions changed, update view_rect accordingly
             vec2d scale = old_viewport_rect.size().divide(viewport_rect.size());
             view_rect.max_pos = view_rect.min_pos.add(view_rect.size().divide(scale));
             zoom_anim = false;
@@ -2141,7 +2149,7 @@ void gerber_explorer::on_render()
 
     update_view_rect();
 
-    if(window_width == 0 || window_height == 0) {
+    if(window_width <= 0 || window_height <= 0 || viewport_width <= 0 || viewport_height <= 0) {
         return;
     }
 

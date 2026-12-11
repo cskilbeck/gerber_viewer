@@ -73,8 +73,8 @@ VSOutput main(VSInput input)
     float2 unit_dir = (output.v_length_px > 0.0) ? dir / output.v_length_px : float2(1.0, 0.0);
     float2 unit_normal = float2(-unit_dir.y, unit_dir.x);
 
-    float quad_width_px = output.v_length_px + thickness;
-    float quad_height_px = thickness;
+    float quad_width_px = output.v_length_px + thickness + 2.0;
+    float quad_height_px = thickness + 2.0;
 
     float2 screen_mid = (screenA + screenB) * 0.5;
     float2 screen_pos = screen_mid + (unit_dir * input.position.x * quad_width_px) + (unit_normal * input.position.y * quad_height_px);

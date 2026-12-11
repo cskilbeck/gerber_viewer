@@ -105,13 +105,19 @@ namespace gerber_lib
 
         // flush opcode stack back to some opcode taking into account precedence, braces and left/right associativity
 
-        auto flush_stack = [&](gerber_opcode opcode = opcode_nop) {
+        auto flush_stack = [&](gerber_opcode opcode = opcode_nop) -> gerber_error_code {
+            bool found_open_bracket = false;
             while(!ops.empty()) {
 
                 gerber_opcode next_opcode = ops.top();
 
                 if(next_opcode == opcode_open_bracket) {
-                    ops.pop();
+                    if(opcode == opcode_close_bracket) {
+                        ops.pop();
+                        found_open_bracket = true;
+                    } else if(opcode == opcode_nop) {
+                        return error_syntax_error;
+                    }
                     break;
                 }
 
@@ -138,6 +144,10 @@ namespace gerber_lib
                 instructions.emplace_back(next_opcode);
                 ops.pop();
             }
+            if(opcode == opcode_close_bracket && !found_open_bracket) {
+                return error_syntax_error;
+            }
+            return ok;
         };
 
         // push an operator onto the rpn stack
@@ -205,7 +215,7 @@ namespace gerber_lib
                     break;
                 }
                 // else flush the entire stack, new expression or eol incoming
-                flush_stack();
+                CHECK(flush_stack());
                 assign_parameter = 0;
                 break;
 
@@ -219,11 +229,7 @@ namespace gerber_lib
                 }
 
                 // flush the stack
-                while(!ops.empty()) {
-                    gerber_opcode opcode = ops.top();
-                    ops.pop();
-                    instructions.emplace_back(opcode);
-                }
+                CHECK(flush_stack());
 
                 // this was either an assignment or a primitive
 
@@ -255,7 +261,7 @@ namespace gerber_lib
                 if(unary_available) {
                     return error_syntax_error;
                 }
-                flush_stack(opcode_close_bracket);
+                CHECK(flush_stack(opcode_close_bracket));
                 unary_available = false;
                 break;
 
@@ -264,7 +270,7 @@ namespace gerber_lib
                 if(unary_available) {
                     CHECK(push_opcode(opcode_unary_plus));
                 } else {
-                    flush_stack(opcode_add);
+                    CHECK(flush_stack(opcode_add));
                     CHECK(push_opcode(opcode_add));
                 }
                 break;
@@ -274,21 +280,21 @@ namespace gerber_lib
                 if(unary_available) {
                     CHECK(push_opcode(opcode_unary_minus));
                 } else {
-                    flush_stack(opcode_subtract);
+                    CHECK(flush_stack(opcode_subtract));
                     CHECK(push_opcode(opcode_subtract));
                 }
                 break;
 
             case '/':
 
-                flush_stack(opcode_divide);
+                CHECK(flush_stack(opcode_divide));
                 CHECK(push_opcode(opcode_divide));
                 break;
 
             case 'x':
             case 'X':
 
-                flush_stack(opcode_multiply);
+                CHECK(flush_stack(opcode_multiply));
                 CHECK(push_opcode(opcode_multiply));
                 break;
 
@@ -321,7 +327,7 @@ namespace gerber_lib
                 if(!got_line_header) {
 
                     // must be an integer though
-                    if(character == '.') {
+                    if(character == '.' || primitive > 1000000) {
                         return error_invalid_aperture_macro;
                     }
                     primitive = primitive * 10 + (character - '0');
@@ -401,10 +407,11 @@ namespace gerber_lib
                 break;
 
             case opcode_push_parameter: {
-                if(instruction.int_value <= 0 || static_cast<size_t>(instruction.int_value) > parameters.size()) {
+                if(instruction.int_value <= 0 || instruction.int_value > max_num_aperture_parameters) {
                     return error_bad_parameter_index;
                 }
-                double v = parameters[instruction.int_value - 1llu];
+                // Per Gerber spec, unassigned macro variables default to 0.0
+                double v = (static_cast<size_t>(instruction.int_value) <= parameters.size()) ? parameters[instruction.int_value - 1llu] : 0.0;
                 macro_stack.push_back(v);
                 LOG_DEBUG("push parameter {} (= {}) : {}", instruction.int_value, v, stack_string());
             } break;
@@ -412,12 +419,12 @@ namespace gerber_lib
             case opcode_pop_parameter: {
                 double d;
                 CHECK(pop(&d));
-                int id = instruction.int_value - 1;
-                if(id < 0) {
+                if(instruction.int_value <= 0 || instruction.int_value > max_num_aperture_parameters) {
                     return error_bad_parameter_index;
                 }
-                if(parameters.size() <= static_cast<size_t>(id)) {
-                    parameters.resize(static_cast<size_t>(id + 1));
+                size_t id = static_cast<size_t>(instruction.int_value - 1);
+                if(parameters.size() <= id) {
+                    parameters.resize(id + 1);
                 }
                 parameters[id] = d;
                 LOG_DEBUG("pop parameter (${} = {}) : {}", id + 1, parameters[id], stack_string());
@@ -465,6 +472,10 @@ namespace gerber_lib
                 double a, b;
                 CHECK(pop(&b));
                 CHECK(pop(&a));
+                if(b == 0.0 || !std::isfinite(a / b)) {
+                    LOG_ERROR("Division by zero or non-finite result in aperture macro");
+                    return error_out_of_range;
+                }
                 macro_stack.push_back(a / b);
                 LOG_DEBUG("divide ({},{} = {}) : {}", a, b, a / b, stack_string());
             } break;
@@ -597,12 +608,17 @@ namespace gerber_lib
                         }
                     } break;
 
-                    case aperture_type_macro_polygon:
+                    case aperture_type_macro_polygon: {
+                        double sides = macro->parameters[polygon_number_of_sides];
+                        if(!std::isfinite(sides) || sides < 3.0 || sides > 12.0) {
+                            LOG_ERROR("Bad polygon side count in aperture macro: {}", sides);
+                            return error_out_of_range;
+                        }
                         exposure = macro->parameters[polygon_exposure];
                         macro->parameters[polygon_centre_x] *= scale;
                         macro->parameters[polygon_centre_y] *= scale;
                         macro->parameters[polygon_diameter] *= scale;
-                        break;
+                    } break;
 
                     case aperture_type_macro_moire:
                         macro->parameters[moire_centre_x] *= scale;

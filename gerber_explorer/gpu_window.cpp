@@ -23,7 +23,7 @@ CMRC_DECLARE(my_assets);
 
 namespace
 {
-    std::string const imgui_ini_filename = config_path("gerber_explorer", "imgui.ini").string();
+    std::string imgui_ini_filename;
 }    // namespace
 
 //////////////////////////////////////////////////////////////////////
@@ -210,6 +210,7 @@ void gpu_window::init()
 
     io.Fonts->AddFontFromMemoryTTF(const_cast<void *>(matsym_font_data_ptr), static_cast<int>(matsym_font_data_size), iconSize, &font_cfg);
 
+    imgui_ini_filename = utf8_from_path(config_path("gerber_explorer", "imgui.ini"));
     io.IniFilename = imgui_ini_filename.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
     ImGui::StyleColorsDark();

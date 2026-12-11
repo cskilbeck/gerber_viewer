@@ -29,6 +29,7 @@ namespace gerber_lib
         gerber_error_code read_short(uint32_t *c, int count);
         gerber_error_code read_until(std::string *s, char value);
         gerber_error_code get_int(int *value, size_t *length = nullptr);
+        gerber_error_code get_int64(int64_t *value, size_t *length = nullptr);
         gerber_error_code get_double(double *value, size_t *length = nullptr);
 
         std::string_view read_line();
@@ -42,8 +43,8 @@ namespace gerber_lib
 
         int line_number{};
 
-        char const *file_data;
-        size_t file_size;
+        char const *file_data{ nullptr };
+        size_t file_size{ 0 };
         size_t file_pos{};
 
         std::ifstream input_stream;
@@ -61,10 +62,26 @@ namespace gerber_lib
 
     template <typename T> void tokenize(std::string_view const str, T &tokens, std::string_view const delimiter, tokenize_option option)
     {
+        if(option == tokenize_keep_empty) {
+            if(str.empty()) {
+                return;
+            }
+            size_t start = 0;
+            while(true) {
+                size_t end = str.find_first_of(delimiter, start);
+                if(end == std::string::npos) {
+                    tokens.push_back(typename T::value_type(str.substr(start)));
+                    break;
+                }
+                tokens.push_back(typename T::value_type(str.substr(start, end - start)));
+                start = end + 1;
+            }
+            return;
+        }
         size_t start = str.find_first_not_of(delimiter);
         while(start != std::string::npos) {
             size_t end = str.find_first_of(delimiter, start);
-            if(end != start || option == tokenize_keep_empty) {
+            if(end != start) {
                 tokens.push_back(typename T::value_type(str.substr(start, end - start)));
             }
             start = str.find_first_not_of(delimiter, end);

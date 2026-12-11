@@ -80,8 +80,8 @@ vertex VSOutput main0(
     float2 unit_dir = (out.v_length_px > 0.0) ? dir / out.v_length_px : float2(1.0, 0.0);
     float2 unit_normal = float2(-unit_dir.y, unit_dir.x);
 
-    float quad_width_px = out.v_length_px + u.thickness;
-    float quad_height_px = u.thickness;
+    float quad_width_px = out.v_length_px + u.thickness + 2.0;
+    float quad_height_px = u.thickness + 2.0;
 
     float2 screen_mid = (screenA + screenB) * 0.5;
     float2 screen_pos = screen_mid

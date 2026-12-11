@@ -175,6 +175,7 @@ if (APPLE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
         # dylib's existing codesignature before running install_name_tool;
         # otherwise install_name_tool warns that its edits invalidate the
         # signature. We re-codesign the whole bundle below.
+        file(REAL_PATH "${_LIBCXX_PATH}" _LIBCXX_REAL_PATH)
         add_custom_command(TARGET ${PROJECT} POST_BUILD
             COMMENT "Bundling LLVM runtime libraries into app bundle..."
             COMMAND ${CMAKE_COMMAND} -E make_directory
@@ -191,9 +192,14 @@ if (APPLE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
                 "${_LIBCXX_PATH}"
                 "@rpath/libc++.1.dylib"
                 "$<TARGET_FILE:${PROJECT}>"
+            COMMAND install_name_tool -change
+                "${_LIBCXX_REAL_PATH}"
+                "@rpath/libc++.1.dylib"
+                "$<TARGET_FILE:${PROJECT}>"
         )
 
         if (EXISTS "${_LIBCXXABI_PATH}")
+            file(REAL_PATH "${_LIBCXXABI_PATH}" _LIBCXXABI_REAL_PATH)
             message(STATUS "Bundling non-system libc++abi: ${_LIBCXXABI_PATH}")
             add_custom_command(TARGET ${PROJECT} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -209,13 +215,22 @@ if (APPLE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
                     "@rpath/libc++abi.1.dylib"
                     "$<TARGET_FILE:${PROJECT}>"
                 COMMAND install_name_tool -change
+                    "${_LIBCXXABI_REAL_PATH}"
+                    "@rpath/libc++abi.1.dylib"
+                    "$<TARGET_FILE:${PROJECT}>"
+                COMMAND install_name_tool -change
                     "${_LIBCXXABI_PATH}"
+                    "@rpath/libc++abi.1.dylib"
+                    "$<TARGET_BUNDLE_DIR:${PROJECT}>/Contents/Frameworks/libc++.1.dylib"
+                COMMAND install_name_tool -change
+                    "${_LIBCXXABI_REAL_PATH}"
                     "@rpath/libc++abi.1.dylib"
                     "$<TARGET_BUNDLE_DIR:${PROJECT}>/Contents/Frameworks/libc++.1.dylib"
             )
         endif()
 
         if (EXISTS "${_LIBUNWIND_PATH}")
+            file(REAL_PATH "${_LIBUNWIND_PATH}" _LIBUNWIND_REAL_PATH)
             message(STATUS "Bundling non-system libunwind: ${_LIBUNWIND_PATH}")
             add_custom_command(TARGET ${PROJECT} POST_BUILD
                 COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -230,6 +245,18 @@ if (APPLE AND NOT CMAKE_BUILD_TYPE STREQUAL "Debug")
                     "${_LIBUNWIND_PATH}"
                     "@rpath/libunwind.1.dylib"
                     "$<TARGET_FILE:${PROJECT}>"
+                COMMAND install_name_tool -change
+                    "${_LIBUNWIND_REAL_PATH}"
+                    "@rpath/libunwind.1.dylib"
+                    "$<TARGET_FILE:${PROJECT}>"
+                COMMAND install_name_tool -change
+                    "${_LIBUNWIND_PATH}"
+                    "@rpath/libunwind.1.dylib"
+                    "$<TARGET_BUNDLE_DIR:${PROJECT}>/Contents/Frameworks/libc++abi.1.dylib"
+                COMMAND install_name_tool -change
+                    "${_LIBUNWIND_REAL_PATH}"
+                    "@rpath/libunwind.1.dylib"
+                    "$<TARGET_BUNDLE_DIR:${PROJECT}>/Contents/Frameworks/libc++abi.1.dylib"
             )
         endif()
 

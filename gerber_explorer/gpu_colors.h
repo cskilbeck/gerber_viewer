@@ -166,13 +166,13 @@ namespace gpu
 
     inline color color_from_string(std::string const &v)
     {
-        if(v[0] != '#' || v.size() != 9) {
+        if(v.size() != 9 || v[0] != '#') {
             return colors::black;
         }
         color abgr = 0;
         for(int n = 1; n < 9; ++n) {
             abgr <<= 4;
-            char c = static_cast<char>(std::toupper(v[n]));
+            char c = static_cast<char>(std::toupper(static_cast<unsigned char>(v[n])));
             if(c >= '0' && c <= '9') {
                 abgr |= c - '0';
             } else if(c >= 'A' && c <= 'F') {

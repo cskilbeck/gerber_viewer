@@ -43,5 +43,5 @@ fragment float4 main0(
                        + u.green_color.rgb * in.v_color.g
                        + u.blue_color.rgb * in.v_color.b;
 
-    return float4(final_color, alpha);
+    return float4(final_color * alpha, alpha);
 }

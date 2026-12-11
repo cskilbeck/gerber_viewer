@@ -13,7 +13,7 @@ foreach(_lib ${_dylibs})
         RESULT_VARIABLE _result
     )
     if(_result)
-        message(WARNING "codesign failed for ${_lib}")
+        message(FATAL_ERROR "codesign failed for ${_lib}")
     endif()
 endforeach()
 
@@ -23,5 +23,5 @@ execute_process(
     RESULT_VARIABLE _result
 )
 if(_result)
-    message(WARNING "codesign failed for ${BUNDLE_DIR}")
+    message(FATAL_ERROR "codesign failed for ${BUNDLE_DIR}")
 endif()

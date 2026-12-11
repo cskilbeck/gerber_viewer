@@ -47,6 +47,9 @@ namespace gerber_lib
 
     gerber_net_state::gerber_net_state(gerber_image *img) : gerber_net_state()
     {
+        if(!img->net_states.empty()) {
+            *this = *img->net_states.back();
+        }
         img->net_states.push_back(this);
     }
 

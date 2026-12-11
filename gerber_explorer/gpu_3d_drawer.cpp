@@ -10,6 +10,7 @@
 #include "tesselator.h"
 
 #include <cmath>
+#include <fstream>
 #include <algorithm>
 #include <limits>
 
@@ -772,25 +773,34 @@ namespace gerber_3d
 
     //////////////////////////////////////////////////////////////////////
 
-    void gpu_3d_drawer::export_stl(std::string const &filename) const
+    void gpu_3d_drawer::export_stl(std::filesystem::path const &filepath) const
     {
         if(!has_mesh) {
             LOG_ERROR("export_stl: no mesh data");
             return;
         }
 
-        FILE *f = fopen(filename.c_str(), "wb");
-        if(!f) {
-            LOG_ERROR("export_stl: failed to open {}", filename);
+        auto u8 = filepath.u8string();
+        std::string utf8_name(reinterpret_cast<char const *>(u8.data()), u8.size());
+
+        std::ofstream f(filepath, std::ios::binary | std::ios::trunc);
+        if(!f.is_open()) {
+            LOG_ERROR("export_stl: failed to open {}", utf8_name);
+            return;
+        }
+
+        size_t total_triangles = mesh_indices.size() / 3;
+        if(total_triangles > UINT32_MAX) {
+            LOG_ERROR("export_stl: triangle count {} exceeds binary STL uint32 limit", total_triangles);
             return;
         }
 
         char header[80] = {};
         snprintf(header, sizeof(header), "gerber_explorer STL export");
-        fwrite(header, 80, 1, f);
+        f.write(header, 80);
 
-        uint32_t num_triangles = static_cast<uint32_t>(mesh_indices.size() / 3);
-        fwrite(&num_triangles, 4, 1, f);
+        uint32_t num_triangles = static_cast<uint32_t>(total_triangles);
+        f.write(reinterpret_cast<char const *>(&num_triangles), 4);
 
         for(uint32_t t = 0; t < num_triangles; t++) {
             vec3f const &v0 = mesh_vertices[mesh_indices[t * 3 + 0]];
@@ -810,18 +820,22 @@ namespace gerber_3d
                 nz /= len;
             }
 
-            fwrite(&nx, 4, 1, f);
-            fwrite(&ny, 4, 1, f);
-            fwrite(&nz, 4, 1, f);
-            fwrite(&v0, 12, 1, f);
-            fwrite(&v1, 12, 1, f);
-            fwrite(&v2, 12, 1, f);
+            f.write(reinterpret_cast<char const *>(&nx), 4);
+            f.write(reinterpret_cast<char const *>(&ny), 4);
+            f.write(reinterpret_cast<char const *>(&nz), 4);
+            f.write(reinterpret_cast<char const *>(&v0), 12);
+            f.write(reinterpret_cast<char const *>(&v1), 12);
+            f.write(reinterpret_cast<char const *>(&v2), 12);
             uint16_t attr = 0;
-            fwrite(&attr, 2, 1, f);
+            f.write(reinterpret_cast<char const *>(&attr), 2);
         }
 
-        fclose(f);
-        LOG_INFO("export_stl: wrote {} triangles to {}", num_triangles, filename);
+        f.flush();
+        if(!f.good()) {
+            LOG_ERROR("export_stl: write error while exporting {}", utf8_name);
+            return;
+        }
+        LOG_INFO("export_stl: wrote {} triangles to {}", num_triangles, utf8_name);
     }
 
 }    // namespace gerber_3d

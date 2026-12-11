@@ -22,15 +22,19 @@ set(SUPPRESSED_WARNINGS
         -Wno-multichar
 )
 
+option(ENABLE_AVX2 "Enable AVX2/FMA SIMD instructions on x86_64 (requires Haswell+ CPU)" OFF)
+
 if (MSVC)
 
     set(DESIRED_FLAGS
             /wd4100
             /wd4505
             /wd4324
-            /arch:AVX2
             /WX
     )
+    if (ENABLE_AVX2)
+        list(APPEND DESIRED_FLAGS /arch:AVX2)
+    endif ()
     # sigh...
     if (NOT IS_CLANG_CL)
         list(APPEND DESIRED_FLAGS
@@ -42,15 +46,16 @@ if (MSVC)
 
     set(RELEASE_ONLY_FLAGS
             /Ot
-            /fp:fast
             /Oi
     )
 
-    # Clang-CL needs explicit -O3 for aggressive optimization (MSVC gets /O2 by default from CMake)
+    # Clang-CL needs explicit -O3 for aggressive optimization (MSVC gets /O2 by default from CMake).
+    # Avoid -ffast-math / /fp:fast so std::isfinite/isnan/isinf checks remain intact in Release.
     if (IS_CLANG_CL)
         list(APPEND RELEASE_ONLY_FLAGS
                 /clang:-O3
-                /clang:-ffast-math
+                /clang:-fno-math-errno
+                /clang:-fno-trapping-math
         )
     endif ()
 
@@ -64,12 +69,15 @@ else ()
 
     set(RELEASE_ONLY_FLAGS
             -O3
-            -ffast-math
-            -flto            # Full LTO (not thin) to match MSVC /GL behavior
+            -fno-math-errno
+            -fno-trapping-math
     )
 
-    # Add LTO to link flags as well (required for Clang LTO)
-    add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-flto>)
+    # Full LTO for Clang when IPO is supported (GCC uses CMake INTERPROCEDURAL_OPTIMIZATION via target_enable_ipo)
+    if (IPO_SUPPORTED AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        list(APPEND RELEASE_ONLY_FLAGS -flto)
+        add_link_options($<$<CONFIG:Release,RelWithDebInfo>:-flto>)
+    endif ()
 endif ()
 
 set(FINAL_FLAGS)
@@ -91,11 +99,13 @@ if(NOT (ENABLE_ASAN AND IS_CLANG_CL))
     )
 endif()
 
-# special x64 options
-target_compile_options(project_options INTERFACE
-    $<$<STREQUAL:"${CMAKE_SYSTEM_PROCESSOR}","x86_64">:-mavx2>
-    $<$<STREQUAL:"${CMAKE_SYSTEM_PROCESSOR}","x86_64">:-mfma>
-)
+# Optional AVX2/FMA on non-MSVC x86_64
+if (ENABLE_AVX2 AND NOT MSVC)
+    target_compile_options(project_options INTERFACE
+        $<$<STREQUAL:"${CMAKE_SYSTEM_PROCESSOR}","x86_64">:-mavx2>
+        $<$<STREQUAL:"${CMAKE_SYSTEM_PROCESSOR}","x86_64">:-mfma>
+    )
+endif ()
 
 foreach (flag ${RELEASE_ONLY_FLAGS})
     string(REGEX REPLACE "[^a-zA-Z0-9]" "_" SAFE_NAME "HAS_${flag}")

@@ -87,7 +87,7 @@ namespace gerber_lib
         vec2d knockout_limit_min{};
         vec2d knockout_limit_max{};
 
-        gerber_level knockout_level{};
+        gerber_level *knockout_level{ nullptr };
 
         int accuracy_decimal_places{ 6 };
 
@@ -98,6 +98,7 @@ namespace gerber_lib
         gerber_state state{};
         gerber_reader reader{};
 
+        std::map<std::string, std::string> file_attributes;
         std::map<std::string, std::string> attributes;
         std::vector<std::string> comments;
 
@@ -136,19 +137,19 @@ namespace gerber_lib
         gerber_error_code draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius) const;
         gerber_error_code draw_rectangle(gerber_draw_interface &drawer, gerber_net *net, rect const &draw_rect) const;
 
-        gerber_error_code fill_polygon(gerber_draw_interface const &drawer, double diameter, int num_sides, double angle_degrees) const;
+        gerber_error_code fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees) const;
 
         gerber_error_code parse_gerber_segment(gerber_net *net);
 
         gerber_error_code parse_g_code();
         gerber_error_code parse_d_code();
         gerber_error_code parse_tf_code();
-        bool parse_m_code();
+        gerber_error_code parse_m_code(bool &done);
 
         gerber_error_code parse_rs274x(gerber_net *net);
 
-        void add_trailing_zeros_x(int length, int *coordinate) const;
-        void add_trailing_zeros_y(int length, int *coordinate) const;
+        void add_trailing_zeros_x(int length, int64_t *coordinate) const;
+        void add_trailing_zeros_y(int length, int64_t *coordinate) const;
 
         layer::type_t classify() const;
 

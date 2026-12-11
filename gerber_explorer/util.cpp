@@ -51,19 +51,20 @@ std::filesystem::path config_path(std::string const &application_name, std::stri
     namespace fs = std::filesystem;
 
     fs::path base_path;
+    fs::path app_dir = path_from_utf8(application_name);
+    fs::path file_part = path_from_utf8(filename);
 
 #if defined(_WIN32)
-    // Windows: Use %LOCALAPPDATA%/application_name
-    auto local_app_data = get_env_var("LOCALAPPDATA");
-    if(local_app_data.has_value()) {
-        base_path = fs::path(local_app_data.value()) / application_name;
+    // Windows: Use wide _wgetenv to avoid ANSI codepage corruption on non-ASCII usernames
+    wchar_t const *local_app_data = _wgetenv(L"LOCALAPPDATA");
+    if(local_app_data != nullptr && local_app_data[0] != L'\0') {
+        base_path = fs::path(local_app_data) / app_dir;
     } else {
-        // Fallback if env var is missing
-        auto user_profile = get_env_var("USERPROFILE");
-        if(user_profile.has_value()) {
-            base_path = fs::path(user_profile.value()) / "AppData" / "Local" / application_name;
+        wchar_t const *user_profile = _wgetenv(L"USERPROFILE");
+        if(user_profile != nullptr && user_profile[0] != L'\0') {
+            base_path = fs::path(user_profile) / L"AppData" / L"Local" / app_dir;
         } else {
-            base_path = fs::path(".") / application_name;
+            base_path = fs::path(".") / app_dir;
         }
     }
 
@@ -71,15 +72,15 @@ std::filesystem::path config_path(std::string const &application_name, std::stri
     // macOS: ~/Library/Application Support/application_name
     const char *home = std::getenv("HOME");
     if(home && home[0] != '\0') {
-        base_path = fs::path(home) / "Library" / "Application Support" / application_name;
+        base_path = path_from_utf8(home) / "Library" / "Application Support" / app_dir;
     } else {
         // Fallback: Check the password database if $HOME is missing
         struct passwd *pw = getpwuid(getuid());
         if(pw && pw->pw_dir) {
-            base_path = fs::path(pw->pw_dir) / "Library" / "Application Support" / application_name;
+            base_path = path_from_utf8(pw->pw_dir) / "Library" / "Application Support" / app_dir;
         } else {
-            // Last resort: temporary directory
-            base_path = fs::temp_directory_path() / application_name;
+            std::error_code ec;
+            base_path = fs::temp_directory_path(ec) / app_dir;
         }
     }
 
@@ -87,19 +88,25 @@ std::filesystem::path config_path(std::string const &application_name, std::stri
     // Linux/Unix: Respect XDG_CONFIG_HOME, fallback to ~/.config/application_name
     const char *xdg_config = std::getenv("XDG_CONFIG_HOME");
     if(xdg_config && xdg_config[0] != '\0') {
-        base_path = fs::path(xdg_config) / application_name;
+        base_path = path_from_utf8(xdg_config) / app_dir;
     } else {
         const char *home = std::getenv("HOME");
-        base_path = home ? (fs::path(home) / ".config" / application_name) : fs::temp_directory_path() / application_name;
+        if(home && home[0] != '\0') {
+            base_path = path_from_utf8(home) / ".config" / app_dir;
+        } else {
+            std::error_code ec;
+            base_path = fs::temp_directory_path(ec) / app_dir;
+        }
     }
 #endif
 
-    // Ensure the directory exists before returning the file path
+    // Ensure the directory exists before returning the file path (non-throwing)
     if(!base_path.empty()) {
-        create_directories(base_path);
+        std::error_code ec;
+        fs::create_directories(base_path, ec);
     }
 
-    return base_path / filename;
+    return base_path / file_part;
 }
 
 //////////////////////////////////////////////////////////////////////

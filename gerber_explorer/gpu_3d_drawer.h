@@ -4,6 +4,8 @@
 
 #pragma once
 
+#include <filesystem>
+
 #include "gerber_lib.h"
 #include "gerber_draw.h"
 #include "gerber_net.h"
@@ -68,7 +70,7 @@ namespace gerber_3d
                                double z_bot_off_ref, double z_top_off_ref);
 
         // export
-        void export_stl(std::string const &filename) const;
+        void export_stl(std::filesystem::path const &filepath) const;
 
         void clear();
         void release();

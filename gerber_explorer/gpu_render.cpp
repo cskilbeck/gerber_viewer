@@ -51,18 +51,18 @@ void gerber_explorer::gpu_render()
     SDL_GPUCommandBuffer *cmd = gpu_cmd;
     SDL_GPUTexture *swapchain_texture = gpu_swapchain_texture;
 
-    // Compute display scale (logical pixels to physical pixels)
-    float display_scale = SDL_GetWindowDisplayScale(window);
-    if(display_scale <= 0) display_scale = 1.0f;
+    // Compute physical-to-logical pixel ratio (matches swapchain pixel coordinates)
+    float pixel_scale = SDL_GetWindowPixelDensity(window);
+    if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
 
     if(frames < 5) {
         int win_w, win_h, pix_w, pix_h;
         SDL_GetWindowSize(window, &win_w, &win_h);
         SDL_GetWindowSizeInPixels(window, &pix_w, &pix_h);
-        LOG_INFO("Frame {}: window={}x{}, pixels={}x{}, swapchain={}x{}, viewport=({},{} {}x{}), scale={}, window_size=({},{})",
+        LOG_INFO("Frame {}: window={}x{}, pixels={}x{}, swapchain={}x{}, viewport=({},{} {}x{}), pixel_scale={}, window_size=({},{})",
                  frames, win_w, win_h, pix_w, pix_h, sw_w, sw_h,
                  viewport_xpos, viewport_ypos, viewport_width, viewport_height,
-                 display_scale, window_width, window_height);
+                 pixel_scale, window_width, window_height);
     }
 
     // Recreate pipelines if MSAA setting changed
@@ -74,16 +74,6 @@ void gerber_explorer::gpu_render()
         gpu_pipelines.init(gpu_dev, swapchain_format, samples);
         gpu_render_target.cleanup(gpu_dev);    // force RT recreation with new sample count
     }
-
-    // Resize render target to match viewport dimensions
-    uint32_t rt_w = static_cast<uint32_t>(viewport_width * display_scale);
-    uint32_t rt_h = static_cast<uint32_t>(viewport_height * display_scale);
-
-    if(rt_w > 0 && rt_h > 0 && (gpu_render_target.width != rt_w || gpu_render_target.height != rt_h)) {
-        gpu_render_target.init(gpu_dev, rt_w, rt_h, samples);
-    }
-
-    // Build ordered layer list (same logic as GL path - already done in on_render before we get here)
 
     // ---- Clear swapchain to background color ----
     {
@@ -98,6 +88,22 @@ void gerber_explorer::gpu_render()
 
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
         SDL_EndGPURenderPass(pass);
+    }
+
+    if(viewport_width <= 0 || viewport_height <= 0) {
+        return;
+    }
+
+    // Resize render target to match viewport dimensions in swapchain pixels
+    uint32_t rt_w = static_cast<uint32_t>(viewport_width * pixel_scale);
+    uint32_t rt_h = static_cast<uint32_t>(viewport_height * pixel_scale);
+
+    if(rt_w == 0 || rt_h == 0) {
+        return;
+    }
+
+    if(gpu_render_target.width != rt_w || gpu_render_target.height != rt_h) {
+        gpu_render_target.init(gpu_dev, rt_w, rt_h, samples);
     }
 
     // Create quad VBO for line2 instanced rendering (once)
@@ -184,8 +190,8 @@ void gerber_explorer::gpu_render()
             blit_ct.store_op = SDL_GPU_STOREOP_STORE;
 
             SDL_GPURenderPass *blit_pass = SDL_BeginGPURenderPass(cmd, &blit_ct, 1, nullptr);
-            SDL_GPUViewport blit_vp{ (float)viewport_xpos, (float)viewport_ypos,
-                                     (float)viewport_width, (float)viewport_height, 0, 1 };
+            SDL_GPUViewport blit_vp{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,
+                                     viewport_width * pixel_scale, viewport_height * pixel_scale, 0, 1 };
             SDL_SetGPUViewport(blit_pass, &blit_vp);
             SDL_BindGPUGraphicsPipeline(blit_pass, gpu_pipelines.blit);
 
@@ -215,7 +221,7 @@ void gerber_explorer::gpu_render()
     }
 
     // ---- Selection overlay ----
-    if(selected_layer != nullptr && !selected_layer->drawer->entities.empty() && selected_layer->gpu_resources.ready) {
+    if(selected_layer != nullptr && selected_layer->is_valid() && !selected_layer->drawer->entities.empty() && selected_layer->gpu_resources.ready) {
         gpu_render_selection(cmd, swapchain_texture);
     }
 
@@ -250,9 +256,14 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
             ct.store_op = SDL_GPU_STOREOP_STORE;
         }
 
-        // For inverted layers, clear to red (fill) or draw mask in red
+        bool const has_outline_mask = outline_layer != nullptr &&
+                                      outline_layer->gpu_resources.mask_vertex_buffer != nullptr &&
+                                      outline_layer->gpu_resources.mask_index_buffer != nullptr &&
+                                      outline_layer->gpu_resources.mask_num_indices > 0;
+
+        // For inverted layers, clear to red (fill) when no mask is ready, or draw mask in red
         if(layer.invert) {
-            if(outline_layer == nullptr) {
+            if(!has_outline_mask) {
                 ct.clear_color = { 1, 0, 0, 0 };
             }
             std::swap(fill_flag, clear_flag);
@@ -262,7 +273,7 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
         // Default viewport matches render target dimensions
 
         // If inverted with outline mask, draw the mask in red first
-        if(layer.invert && outline_layer != nullptr && outline_layer->gpu_resources.mask_vertex_buffer) {
+        if(layer.invert && has_outline_mask) {
             auto &mask_res = outline_layer->gpu_resources;
             SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.solid);
 
@@ -406,9 +417,12 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
         blit_ct.load_op = SDL_GPU_LOADOP_LOAD;
         blit_ct.store_op = SDL_GPU_STOREOP_STORE;
 
+        float pixel_scale = SDL_GetWindowPixelDensity(window);
+        if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &blit_ct, 1, nullptr);
-        SDL_GPUViewport vp{ (float)viewport_xpos, (float)viewport_ypos,
-                            (float)viewport_width, (float)viewport_height, 0, 1 };
+        SDL_GPUViewport vp{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,
+                            viewport_width * pixel_scale, viewport_height * pixel_scale, 0, 1 };
         SDL_SetGPUViewport(pass, &vp);
 
         SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.selection);
@@ -449,6 +463,9 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
 
             SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.line2);
 
+            float pixel_scale = SDL_GetWindowPixelDensity(window);
+            if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+
             // Line2 vertex uniforms
             struct {
                 gpu::matrix transform;
@@ -460,9 +477,9 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
                 float _pad[2];
             } line_uni;
             line_uni.transform = world_matrix;
-            line_uni.viewport_size[0] = (float)viewport_width;
-            line_uni.viewport_size[1] = (float)viewport_height;
-            line_uni.thickness = settings.outline_width;
+            line_uni.viewport_size[0] = viewport_width * pixel_scale;
+            line_uni.viewport_size[1] = viewport_height * pixel_scale;
+            line_uni.thickness = settings.outline_width * pixel_scale;
             line_uni.red_flag = entity_flags_t::active;
             line_uni.green_flag = entity_flags_t::selected;
             line_uni.blue_flag = entity_flags_t::hovered;
@@ -476,7 +493,7 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
             gpu::colorf4 green_c(gpu::colors::green);
             gpu::colorf4 blue_c(gpu::colors::blue);
             struct { float thickness; float _pad[3]; float red[4], green[4], blue[4]; } line_fs;
-            line_fs.thickness = settings.outline_width;
+            line_fs.thickness = settings.outline_width * pixel_scale;
             line_fs._pad[0] = line_fs._pad[1] = line_fs._pad[2] = 0;
             memcpy(line_fs.red, red_c.f, 16);
             memcpy(line_fs.green, green_c.f, 16);
@@ -512,9 +529,12 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
             blit_ct.load_op = SDL_GPU_LOADOP_LOAD;
             blit_ct.store_op = SDL_GPU_STOREOP_STORE;
 
+            float pixel_scale = SDL_GetWindowPixelDensity(window);
+            if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+
             SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &blit_ct, 1, nullptr);
-            SDL_GPUViewport vp{ (float)viewport_xpos, (float)viewport_ypos,
-                                (float)viewport_width, (float)viewport_height, 0, 1 };
+            SDL_GPUViewport vp{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,
+                                viewport_width * pixel_scale, viewport_height * pixel_scale, 0, 1 };
             SDL_SetGPUViewport(pass, &vp);
 
             SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.selection);
@@ -610,10 +630,10 @@ void gerber_explorer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
     ct.store_op = SDL_GPU_STOREOP_STORE;
 
     SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
-    float display_scale = SDL_GetWindowDisplayScale(window);
-    if(display_scale <= 0) display_scale = 1.0f;
-    SDL_GPUViewport vp_overlay{ viewport_xpos * display_scale, viewport_ypos * display_scale,
-                                viewport_width * display_scale, viewport_height * display_scale, 0, 1 };
+    float pixel_scale = SDL_GetWindowPixelDensity(window);
+    if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+    SDL_GPUViewport vp_overlay{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,
+                                viewport_width * pixel_scale, viewport_height * pixel_scale, 0, 1 };
     SDL_SetGPUViewport(pass, &vp_overlay);
 
     SDL_GPUBufferBinding vb{};

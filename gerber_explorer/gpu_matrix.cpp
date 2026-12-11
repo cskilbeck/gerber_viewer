@@ -41,6 +41,9 @@ namespace gpu
 
     matrix make_ortho(int w, int h)
     {
+        if(w <= 0 || h <= 0) {
+            return make_identity();
+        }
         matrix t;
         store_matrix(t, XMMatrixSet(
             2.0f / w, 0.0f,     0.0f,  0.0f,

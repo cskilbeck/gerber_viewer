@@ -17,12 +17,18 @@ namespace gerber_lib
 
     bool gerber_file::detect_excellon() const
     {
-        // Peek at the start of the file for M48 (Excellon header marker)
+        // Peek at the start of the file for M48 (Excellon header marker), skipping whitespace, BOM, and ';' comment lines
         size_t pos = 0;
         while(pos < reader.file_size) {
             char c = reader.file_data[pos];
             if(c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\xEF' || c == '\xBB' || c == '\xBF') {
                 pos += 1;
+                continue;
+            }
+            if(c == ';') {
+                while(pos < reader.file_size && reader.file_data[pos] != '\n') {
+                    pos += 1;
+                }
                 continue;
             }
             break;
@@ -39,36 +45,57 @@ namespace gerber_lib
     // Returns 0 if no digits found.
     static int parse_int(std::string_view line, size_t &pos)
     {
-        int value = 0;
+        int64_t value = 0;
         bool negative = false;
         if(pos < line.size() && (line[pos] == '-' || line[pos] == '+')) {
             negative = line[pos] == '-';
             pos += 1;
         }
         while(pos < line.size() && line[pos] >= '0' && line[pos] <= '9') {
-            value = value * 10 + (line[pos] - '0');
+            if(value < 100000000LL) {
+                value = value * 10 + (line[pos] - '0');
+            }
             pos += 1;
         }
-        return negative ? -value : value;
+        return static_cast<int>(negative ? -value : value);
     }
 
-    // Parse digits and return the raw string of digits (for zero-padding logic)
+    // Parse a coordinate token (optional sign, digits, optional decimal point)
     static std::string_view parse_digits(std::string_view line, size_t &pos)
     {
         size_t start = pos;
+        bool seen_dot = false;
         if(pos < line.size() && (line[pos] == '-' || line[pos] == '+')) {
             pos += 1;
         }
-        while(pos < line.size() && line[pos] >= '0' && line[pos] <= '9') {
-            pos += 1;
+        while(pos < line.size()) {
+            char c = line[pos];
+            if(c >= '0' && c <= '9') {
+                pos += 1;
+            } else if(c == '.' && !seen_dot) {
+                seen_dot = true;
+                pos += 1;
+            } else {
+                break;
+            }
         }
         return line.substr(start, pos - start);
     }
 
-    // Convert a coordinate digit string to mm, handling zero suppression and format
+    // Convert a coordinate string to mm, handling explicit decimals, zero suppression, and format
     static double convert_coordinate(std::string_view digits, int total_places, bool trailing_zero_suppression, double unit_scale, double decimal_divisor)
     {
         if(digits.empty()) {
+            return 0.0;
+        }
+
+        // Explicit decimal point: parse directly as a real value in file units
+        if(digits.find('.') != std::string_view::npos) {
+            double val = 0.0;
+            auto [ptr, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), val);
+            if(ec == std::errc() && std::isfinite(val)) {
+                return val * unit_scale;
+            }
             return 0.0;
         }
 
@@ -82,6 +109,9 @@ namespace gerber_lib
         int64_t value = 0;
         for(char c : raw) {
             if(c >= '0' && c <= '9') {
+                if(value > (INT64_MAX - 9) / 10) {
+                    break;
+                }
                 value = value * 10 + (c - '0');
             }
         }
@@ -89,7 +119,11 @@ namespace gerber_lib
         // LZ: trailing zeros suppressed, so missing digits go on the right (multiply up)
         // TZ: leading zeros suppressed, so missing digits go on the left (already correct)
         if(!trailing_zero_suppression) {
-            for(int i = static_cast<int>(raw.size()); i < total_places; ++i) {
+            int max_pad = std::min(total_places, 12);
+            for(int i = static_cast<int>(raw.size()); i < max_pad; ++i) {
+                if(value > INT64_MAX / 10) {
+                    break;
+                }
                 value *= 10;
             }
         }
@@ -120,6 +154,7 @@ namespace gerber_lib
         double decimal_divisor = 10000.0;
 
         bool routing = false;      // true between M15 (drill down) and M16 (drill up)
+        int route_mode = 5;        // modal G-code: 0=rapid, 1=linear, 5=drill
         double route_start_x = 0.0;
         double route_start_y = 0.0;
 
@@ -203,6 +238,11 @@ namespace gerber_lib
 
             std::string_view line = reader.read_line();
 
+            // Trim leading whitespace
+            while(!line.empty() && (line.front() == ' ' || line.front() == '\t')) {
+                line.remove_prefix(1);
+            }
+
             // Skip empty lines
             if(line.empty()) {
                 continue;
@@ -257,7 +297,7 @@ namespace gerber_lib
                     if(pos < line.size() && line[pos] == ':') {
                         pos += 1;
                         int d_part = parse_int(line, pos);
-                        if(i_part > 0 && d_part > 0) {
+                        if(i_part > 0 && d_part > 0 && i_part <= 9 && d_part <= 9 && (i_part + d_part) <= 12) {
                             integer_places = i_part;
                             decimal_places = d_part;
                             format_explicit = true;
@@ -305,10 +345,13 @@ namespace gerber_lib
                         std::string_view diam_str = line.substr(c_pos);
                         double diameter = 0.0;
                         auto [ptr, ec] = std::from_chars(diam_str.data(), diam_str.data() + diam_str.size(), diameter);
-                        if(ec == std::errc()) {
+                        if(ec == std::errc() && std::isfinite(diameter) && diameter >= 0.0) {
                             // Convert diameter to mm
                             diameter *= unit_scale;
 
+                            if(auto existing = image.apertures.find(tool_num); existing != image.apertures.end()) {
+                                delete existing->second;
+                            }
                             gerber_aperture *aperture = new gerber_aperture();
                             aperture->aperture_type = aperture_type_circle;
                             aperture->aperture_number = tool_num;
@@ -330,26 +373,38 @@ namespace gerber_lib
 
             total_places = integer_places + decimal_places;
 
-            // Tool selection in body: T<nn> (just digits, no F/S/C)
+            // Tool selection (or definition) in body: T<nn> optionally followed by C<diam> or X/Y coords
             if(line[0] == 'T' && line.size() > 1 && line[1] >= '0' && line[1] <= '9') {
                 size_t pos = 1;
                 current_tool = parse_int(line, pos);
+                auto c_pos = line.find('C', pos);
+                if(c_pos != std::string_view::npos) {
+                    std::string_view diam_str = line.substr(c_pos + 1);
+                    double diameter = 0.0;
+                    auto [ptr, ec] = std::from_chars(diam_str.data(), diam_str.data() + diam_str.size(), diameter);
+                    if(ec == std::errc() && std::isfinite(diameter) && diameter >= 0.0) {
+                        diameter *= unit_scale;
+                        if(auto existing = image.apertures.find(current_tool); existing != image.apertures.end()) {
+                            delete existing->second;
+                        }
+                        gerber_aperture *aperture = new gerber_aperture();
+                        aperture->aperture_type = aperture_type_circle;
+                        aperture->aperture_number = current_tool;
+                        aperture->unit = units_inch ? unit_inch : unit_millimeter;
+                        aperture->parameters.push_back(diameter);
+                        image.apertures[current_tool] = aperture;
+                    }
+                }
                 LOG_VERBOSE("Select tool T{}", current_tool);
-                continue;
+                if(line.find('X', pos) == std::string_view::npos && line.find('Y', pos) == std::string_view::npos) {
+                    continue;
+                }
+                line.remove_prefix(pos);
             }
 
             // Coordinate line or G-code with coordinates
             {
                 bool has_coords = line.find('X') != std::string_view::npos || line.find('Y') != std::string_view::npos;
-
-                // G-codes without coordinates (G90, G05, etc.) - skip
-                if(line[0] == 'G' && !has_coords) {
-                    continue;
-                }
-
-                if(!has_coords) {
-                    continue;
-                }
 
                 size_t pos = 0;
 
@@ -358,6 +413,14 @@ namespace gerber_lib
                 if(line[pos] == 'G') {
                     pos += 1;
                     g_code = parse_int(line, pos);
+                    if(g_code == 0 || g_code == 1 || g_code == 5) {
+                        route_mode = g_code;
+                    }
+                }
+
+                // G-codes without coordinates (G90, G05, G01, etc.)
+                if(!has_coords) {
+                    continue;
                 }
 
                 // Parse X,Y from the line (before any G85)
@@ -403,9 +466,9 @@ namespace gerber_lib
                     make_slot_net(x_mm, y_mm, x2_mm, y2_mm);
                     LOG_VERBOSE("Slot T{}: ({:g},{:g}) -> ({:g},{:g})", current_tool, x_mm, y_mm, x2_mm, y2_mm);
 
-                } else if(routing && g_code == 1) {
+                } else if(routing && (g_code == 1 || (g_code == -1 && route_mode == 1))) {
 
-                    // G01 while routing: linear feed cut from current position to new position
+                    // G01 (explicit or modal) while routing: linear feed cut from current position to new position
                     make_slot_net(route_start_x, route_start_y, x_mm, y_mm);
                     LOG_VERBOSE("Route T{}: ({:g},{:g}) -> ({:g},{:g})", current_tool, route_start_x, route_start_y, x_mm, y_mm);
                     route_start_x = x_mm;
@@ -414,6 +477,10 @@ namespace gerber_lib
                 } else if(g_code == 0) {
 
                     // G00: rapid move (reposition, no cutting)
+                    if(routing) {
+                        route_start_x = x_mm;
+                        route_start_y = y_mm;
+                    }
 
                 } else if(!routing) {
 

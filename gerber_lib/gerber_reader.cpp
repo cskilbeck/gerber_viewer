@@ -1,5 +1,7 @@
 //////////////////////////////////////////////////////////////////////
 
+#include <cmath>
+#include <limits>
 #include <filesystem>
 #include <cstring>
 
@@ -36,21 +38,27 @@ namespace gerber_lib
             return error_internal_bad_pointer;
         }
 
-        if(!std::filesystem::exists(file_path)) {
+        std::filesystem::path fs_path(std::u8string_view(reinterpret_cast<char8_t const *>(file_path), std::strlen(file_path)));
+
+        std::error_code fs_ec;
+        if(!std::filesystem::exists(fs_path, fs_ec) || fs_ec) {
             return error_file_not_found;
         }
 
-        if(!std::filesystem::is_regular_file(file_path)) {
+        if(!std::filesystem::is_regular_file(fs_path, fs_ec) || fs_ec) {
             return error_invalid_file_attributes;
         }
 
-        size_t file_bytes = std::filesystem::file_size(file_path);
+        auto file_bytes = std::filesystem::file_size(fs_path, fs_ec);
+        if(fs_ec) {
+            return error_cant_open_file;
+        }
 
         if(file_bytes == 0) {
             return error_empty_file;
         }
 
-        std::ifstream in_stream(file_path, std::ios::binary);
+        std::ifstream in_stream(fs_path, std::ios::binary);
 
         if(!in_stream.is_open()) {
             std::error_code const ec(errno, std::generic_category());
@@ -94,6 +102,9 @@ namespace gerber_lib
     {
         for(; num_chars != 0 && !eof(); --num_chars) {
             skip_whitespace();
+            if(eof()) {
+                break;
+            }
             file_pos += 1;
         }
     }
@@ -102,6 +113,9 @@ namespace gerber_lib
 
     void gerber_reader::rewind(size_t num_chars)
     {
+        if(file_pos > file_size) {
+            file_pos = file_size;
+        }
         for(; num_chars != 0 && file_pos != 0; --num_chars) {
             file_pos -= 1;
             skip_whitespace_reverse();
@@ -146,7 +160,7 @@ namespace gerber_lib
         if(c == nullptr) {
             return error_internal_bad_pointer;
         }
-        if(count > 4) {
+        if(count < 0 || count > 4) {
             return error_internal_bad_argument;
         }
         uint32_t r = 0;
@@ -154,7 +168,7 @@ namespace gerber_lib
             char a;
             CHECK(read_char(&a));
             r <<= 8;
-            r |= a;
+            r |= static_cast<uint8_t>(a);
         }
         *c = r;
         return ok;
@@ -226,31 +240,38 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_reader::get_int(int *value, size_t *length)
+    gerber_error_code gerber_reader::get_int64(int64_t *value, size_t *length)
     {
         if(value == nullptr) {
             return error_internal_bad_pointer;
         }
 
         size_t len = 0;
-        int number = 0;
+        uint64_t mag = 0;
 
         char c;
         CHECK(peek(&c));
         bool negate = c == '-';
 
         if(negate || c == '+') {
-            skip(1);
+            file_pos += 1;
         }
 
+        uint64_t const max_mag = negate ? (static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL)
+                                        : static_cast<uint64_t>(std::numeric_limits<int64_t>::max());
+
         while(!eof()) {
-            CHECK(read_char(&c));
+            c = file_data[file_pos];
             if(c < '0' || c > '9') {
-                rewind(1);
                 break;
             }
-            number *= 10;
-            number += c - '0';
+            uint64_t digit = static_cast<uint64_t>(c - '0');
+            if(mag > (max_mag - digit) / 10ULL) {
+                LOG_ERROR("Integer overflow at line {}", line_number);
+                return error_out_of_range;
+            }
+            mag = mag * 10ULL + digit;
+            file_pos += 1;
             len += 1;
         }
         if(len == 0) {
@@ -258,12 +279,32 @@ namespace gerber_lib
             return error_missing_integer_value;
         }
         if(negate) {
-            number = -number;
+            *value = (mag == static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1ULL)
+                         ? std::numeric_limits<int64_t>::min()
+                         : -static_cast<int64_t>(mag);
+        } else {
+            *value = static_cast<int64_t>(mag);
         }
-        *value = number;
         if(length != nullptr) {
             *length = len;
         }
+        return ok;
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
+    gerber_error_code gerber_reader::get_int(int *value, size_t *length)
+    {
+        if(value == nullptr) {
+            return error_internal_bad_pointer;
+        }
+        int64_t v = 0;
+        CHECK(get_int64(&v, length));
+        if(v < std::numeric_limits<int>::min() || v > std::numeric_limits<int>::max()) {
+            LOG_ERROR("32-bit integer overflow at line {}", line_number);
+            return error_out_of_range;
+        }
+        *value = static_cast<int>(v);
         return ok;
     }
 
@@ -289,21 +330,21 @@ namespace gerber_lib
         bool negate = c == '-';
 
         if(negate || c == '+') {
-            skip(1);
+            file_pos += 1;
         }
 
         while(!eof()) {
-            CHECK(read_char(&c));
+            c = file_data[file_pos];
             if(c == '.') {
                 if(found_decimal_point) {
                     break;
                 }
                 found_decimal_point = true;
+                file_pos += 1;
                 len += 1;
                 continue;
             }
-            if(!isdigit(c)) {
-                rewind(1);
+            if(c < '0' || c > '9') {
                 break;
             }
             num_digits += 1;
@@ -315,11 +356,19 @@ namespace gerber_lib
                 number *= 10.0;
                 number += digit;
             }
+            file_pos += 1;
             len += 1;
         }
         if(num_digits == 0) {
             LOG_ERROR("Missing real number at line {}", line_number);
             return error_missing_real_number_value;
+        }
+        if(negate) {
+            number = -number;
+        }
+        if(!std::isfinite(number)) {
+            LOG_ERROR("Non-finite real number at line {}", line_number);
+            return error_out_of_range;
         }
         if(length != nullptr) {
             *length = len;

@@ -10,23 +10,42 @@
 include(FetchContent)
 
 if(NOT APPLE)
-    # Download prebuilt DXC release (build tool only, not shipped)
-    if(WIN32)
-        set(DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip")
-    else()
-        set(DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/linux_dxc_2026_02_20.x86_64.tar.gz")
+    if(NOT DXC_EXE)
+        find_program(_SYSTEM_DXC dxc)
     endif()
-
-    FetchContent_Declare(dxc_binary
-        URL ${DXC_URL}
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(dxc_binary)
-
-    if(WIN32)
-        set(DXC_EXE "${dxc_binary_SOURCE_DIR}/bin/x64/dxc.exe" CACHE FILEPATH "DXC compiler" FORCE)
+    if(DXC_EXE AND EXISTS "${DXC_EXE}")
+        message(STATUS "Using preconfigured DXC compiler: ${DXC_EXE}")
+    elseif(NOT WIN32 AND NOT CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64)$" AND _SYSTEM_DXC)
+        set(DXC_EXE "${_SYSTEM_DXC}" CACHE FILEPATH "DXC compiler" FORCE)
     else()
-        set(DXC_EXE "${dxc_binary_SOURCE_DIR}/bin/dxc" CACHE FILEPATH "DXC compiler" FORCE)
+        # Download prebuilt DXC release (build tool only, not shipped)
+        if(WIN32)
+            set(DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/dxc_2026_02_20.zip")
+            set(DXC_HASH "SHA256=A1E89031421CF3C1FCA6627766AB3020CA4F962AC7E2CAA7FAB2B33A8436151E")
+            FetchContent_Declare(dxc_binary
+                URL ${DXC_URL}
+                URL_HASH ${DXC_HASH}
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            )
+        else()
+            set(DXC_URL "https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.9.2602/linux_dxc_2026_02_20.x86_64.tar.gz")
+            FetchContent_Declare(dxc_binary
+                URL ${DXC_URL}
+                DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+            )
+        endif()
+        FetchContent_MakeAvailable(dxc_binary)
+
+        if(WIN32)
+            if(CMAKE_HOST_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64")
+                set(_DXC_ARCH "arm64")
+            else()
+                set(_DXC_ARCH "x64")
+            endif()
+            set(DXC_EXE "${dxc_binary_SOURCE_DIR}/bin/${_DXC_ARCH}/dxc.exe" CACHE FILEPATH "DXC compiler" FORCE)
+        else()
+            set(DXC_EXE "${dxc_binary_SOURCE_DIR}/bin/dxc" CACHE FILEPATH "DXC compiler" FORCE)
+        endif()
     endif()
 
     message(STATUS "DXC compiler: ${DXC_EXE}")

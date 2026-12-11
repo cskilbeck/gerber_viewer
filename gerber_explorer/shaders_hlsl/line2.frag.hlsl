@@ -37,5 +37,5 @@ float4 main(PSInput input) : SV_Target
 
     float3 final_color = red_color.rgb * input.v_color.r + green_color.rgb * input.v_color.g + blue_color.rgb * input.v_color.b;
 
-    return float4(final_color, alpha);
+    return float4(final_color * alpha, alpha);
 }

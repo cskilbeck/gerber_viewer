@@ -1,6 +1,7 @@
 #include <gerber_util.h>
 #include <algorithm>
-#include <codecvt>
+#include <cctype>
+#include <cmath>
 #include <charconv>
 
 namespace gerber_util
@@ -11,8 +12,8 @@ namespace gerber_util
     {
         std::string result;
         result.reserve(s.size());
-        for(auto c : s) {
-            result.push_back(tolower(c));
+        for(char c : s) {
+            result.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(c))));
         }
         return result;
     }
@@ -31,7 +32,7 @@ namespace gerber_util
         if(ec == std::errc::result_out_of_range) {
             return std::unexpected(ParseError::OutOfRange);
         }
-        if(ptr != sv.data() + sv.size()) {
+        if(ptr != sv.data() + sv.size() || !std::isfinite(value)) {
             return std::unexpected(ParseError::InvalidInput);
         }
         return value;
