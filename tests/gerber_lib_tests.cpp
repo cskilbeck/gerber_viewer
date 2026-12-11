@@ -574,6 +574,79 @@ namespace
 
     //////////////////////////////////////////////////////////////////////
 
+    void test_analytic_hooks()
+    {
+        struct analytic_counter : gerber_draw_interface
+        {
+            size_t circles{ 0 };
+            size_t capsules{ 0 };
+            size_t arcs{ 0 };
+            size_t contours{ 0 };
+
+            void set_gerber(gerber_file *) override
+            {
+            }
+
+            gerber_error_code fill_elements(gerber_draw_element const *, size_t, gerber_polarity, gerber_net *) override
+            {
+                ++contours;
+                return ok;
+            }
+
+            bool draw_analytic_circle(vec2d const &, double, gerber_polarity, gerber_net *, gerber_error_code &err) override
+            {
+                ++circles;
+                err = ok;
+                return true;
+            }
+
+            bool draw_analytic_capsule(vec2d const &, vec2d const &, double, gerber_polarity, gerber_net *, gerber_error_code &err) override
+            {
+                ++capsules;
+                err = ok;
+                return true;
+            }
+
+            bool draw_analytic_arc(vec2d const &, double, double, double, double, gerber_polarity, gerber_net *, gerber_error_code &err) override
+            {
+                ++arcs;
+                err = ok;
+                return true;
+            }
+        };
+
+        char const *gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,1.0*%\n"
+            "%ADD11O,3.0X1.0*%\n"
+            "%ADD12R,2.0X1.0*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"                        // circle flash
+            "X0Y0D02*\n"
+            "X5000000Y0D01*\n"                  // linear capsule trace
+            "G75*\n"
+            "G03*\n"
+            "X0Y5000000I-5000000J0D01*\n"       // circular arc trace
+            "G01*\n"
+            "D11*\n"
+            "X10000000Y0D03*\n"                 // oval/obround capsule
+            "D12*\n"
+            "X15000000Y0D03*\n"                 // rectangle contour
+            "M02*\n";
+
+        gerber_file f;
+        EXPECT(f.parse_memory(gbr, std::strlen(gbr)) == ok);
+        analytic_counter ac;
+        EXPECT(f.draw(ac) == ok);
+        EXPECT(ac.circles == 1);
+        EXPECT(ac.capsules == 2);
+        EXPECT(ac.arcs == 1);
+        EXPECT(ac.contours == 1);
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
     void test_corpus(std::filesystem::path const &corpus_dir)
     {
         std::error_code ec;
@@ -638,6 +711,7 @@ int main(int argc, char **argv)
     test_gerber_parser_regressions();
     test_excellon_drill();
     test_misc_utilities();
+    test_analytic_hooks();
 
     if(argc > 1 && argv[1] != nullptr && argv[1][0] != '\0') {
         test_corpus(std::filesystem::path(argv[1]));

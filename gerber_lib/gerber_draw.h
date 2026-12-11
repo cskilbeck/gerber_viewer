@@ -92,6 +92,23 @@ namespace gerber_lib
         // draw a filled shape of lines/arcs
         [[nodiscard]] virtual gerber_error_code fill_elements(gerber_draw_element const *elements, size_t num_elements, gerber_polarity polarity, gerber_net *net) = 0;
 
+        // Optional analytic primitive fast-paths for resolution-independent renderers.
+        // Return true if handled directly (setting err); return false to fall back to fill_elements().
+        virtual bool draw_analytic_circle(vec2d const &, double, gerber_polarity, gerber_net *, gerber_error_code &)
+        {
+            return false;
+        }
+
+        virtual bool draw_analytic_capsule(vec2d const &, vec2d const &, double, gerber_polarity, gerber_net *, gerber_error_code &)
+        {
+            return false;
+        }
+
+        virtual bool draw_analytic_arc(vec2d const &, double, double, double, double, gerber_polarity, gerber_net *, gerber_error_code &)
+        {
+            return false;
+        }
+
         bool show_progress{ false };
     };
 

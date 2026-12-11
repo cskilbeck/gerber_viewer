@@ -90,6 +90,21 @@ namespace gpu
             return false;
         }
 
+        // Select a supported depth-stencil texture format for stencil-then-cover regions
+        if(SDL_GPUTextureSupportsFormat(gpu, SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT,
+                                        SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
+            stencil_format = SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT;
+        } else if(SDL_GPUTextureSupportsFormat(gpu, SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT,
+                                               SDL_GPU_TEXTURETYPE_2D, SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET)) {
+            stencil_format = SDL_GPU_TEXTUREFORMAT_D32_FLOAT_S8_UINT;
+        } else {
+            LOG_ERROR("No supported depth-stencil format available on GPU device");
+            SDL_ReleaseWindowFromGPUDevice(gpu, window);
+            SDL_DestroyGPUDevice(gpu);
+            gpu = nullptr;
+            return false;
+        }
+
         return true;
     }
 
@@ -325,6 +340,14 @@ namespace gpu
             }
         }
 
+        stencil_texture = dev.create_texture(w, h, dev.stencil_format,
+                                             SDL_GPU_TEXTUREUSAGE_DEPTH_STENCIL_TARGET, samples);
+        if(stencil_texture == nullptr) {
+            LOG_ERROR("Failed to create stencil target {}x{} ({} samples): {}", w, h, (int)samples, SDL_GetError());
+            cleanup(dev);
+            return;
+        }
+
         width = w;
         height = h;
         sample_count = samples;
@@ -336,8 +359,10 @@ namespace gpu
     {
         dev.release_texture(color_texture);
         dev.release_texture(resolve_texture);
+        dev.release_texture(stencil_texture);
         color_texture = nullptr;
         resolve_texture = nullptr;
+        stencil_texture = nullptr;
         width = 0;
         height = 0;
     }
@@ -359,6 +384,12 @@ namespace gpu
         SDL_GPUShader *blit_vs = nullptr;
         SDL_GPUShader *blit_fs = nullptr;
         SDL_GPUShader *selection_fs = nullptr;
+        SDL_GPUShader *sdf_vs = nullptr;
+        SDL_GPUShader *sdf_fs = nullptr;
+        SDL_GPUShader *sdf_outline_vs = nullptr;
+        SDL_GPUShader *sdf_outline_fs = nullptr;
+        SDL_GPUShader *stencil_arc_vs = nullptr;
+        SDL_GPUShader *stencil_arc_fs = nullptr;
 
         auto release_shaders = gerber_util::deferrer << [&]() {
             dev.release_shader(solid_vs);
@@ -371,6 +402,12 @@ namespace gpu
             dev.release_shader(blit_vs);
             dev.release_shader(blit_fs);
             dev.release_shader(selection_fs);
+            dev.release_shader(sdf_vs);
+            dev.release_shader(sdf_fs);
+            dev.release_shader(sdf_outline_vs);
+            dev.release_shader(sdf_outline_fs);
+            dev.release_shader(stencil_arc_vs);
+            dev.release_shader(stencil_arc_fs);
         };
 
         // Load pre-compiled shaders and create GPU shader objects
@@ -407,6 +444,24 @@ namespace gpu
         LOG_INFO("Loading selection shaders");
         selection_fs = dev.load_shader("selection.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 1, 0, 0, 1);
         if(!selection_fs) return false;
+
+        // sdf: VS(0, 0, 2 storage bufs, 1 uniform) + FS(0, 0, 0, 0)
+        LOG_INFO("Loading sdf shaders");
+        sdf_vs = dev.load_shader("sdf.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2, 1);
+        sdf_fs = dev.load_shader("sdf.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 0);
+        if(!sdf_vs || !sdf_fs) return false;
+
+        // sdf_outline: VS(0, 0, 2 storage bufs, 1 uniform) + FS(0, 0, 0, 0)
+        LOG_INFO("Loading sdf_outline shaders");
+        sdf_outline_vs = dev.load_shader("sdf_outline.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 2, 1);
+        sdf_outline_fs = dev.load_shader("sdf_outline.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 0);
+        if(!sdf_outline_vs || !sdf_outline_fs) return false;
+
+        // stencil_arc: VS(0, 0, 1 storage buf, 1 uniform) + FS(0, 0, 0, 0)
+        LOG_INFO("Loading stencil_arc shaders");
+        stencil_arc_vs = dev.load_shader("stencil_arc.vert", "main", SDL_GPU_SHADERSTAGE_VERTEX, 0, 0, 1, 1);
+        stencil_arc_fs = dev.load_shader("stencil_arc.frag", "main", SDL_GPU_SHADERSTAGE_FRAGMENT, 0, 0, 0, 0);
+        if(!stencil_arc_vs || !stencil_arc_fs) return false;
 
         // Create a nearest-neighbor sampler for the MSAA resolve texture
         SDL_GPUSamplerCreateInfo sampler_ci{};
@@ -490,12 +545,31 @@ namespace gpu
             pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
             pi.target_info.color_target_descriptions = &ct;
             pi.target_info.num_color_targets = 1;
+            pi.target_info.has_depth_stencil_target = true;
+            pi.target_info.depth_stencil_format = dev.stencil_format;
             pi.multisample_state.sample_count = msaa_samples;
             pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
             pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
 
             solid = dev.create_pipeline(pi);
             LOG_INFO("  solid pipeline: {}", solid != nullptr ? "OK" : "FAILED");
+
+            // Stencil cover variant: tests stencil != 0, writes color, zeroes stencil
+            pi.depth_stencil_state.enable_depth_test = false;
+            pi.depth_stencil_state.enable_depth_write = false;
+            pi.depth_stencil_state.enable_stencil_test = true;
+            pi.depth_stencil_state.compare_mask = 0xFF;
+            pi.depth_stencil_state.write_mask = 0xFF;
+            SDL_GPUStencilOpState cover_stencil{};
+            cover_stencil.compare_op = SDL_GPU_COMPAREOP_NOT_EQUAL;
+            cover_stencil.pass_op = SDL_GPU_STENCILOP_ZERO;
+            cover_stencil.fail_op = SDL_GPU_STENCILOP_KEEP;
+            cover_stencil.depth_fail_op = SDL_GPU_STENCILOP_KEEP;
+            pi.depth_stencil_state.front_stencil_state = cover_stencil;
+            pi.depth_stencil_state.back_stencil_state = cover_stencil;
+
+            stencil_cover = dev.create_pipeline(pi);
+            LOG_INFO("  stencil_cover pipeline: {}", stencil_cover != nullptr ? "OK" : "FAILED");
         }
 
         // ---- Color pipeline (render to swapchain, alpha blend) ----
@@ -562,7 +636,8 @@ namespace gpu
             pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
             pi.target_info.color_target_descriptions = &ct;
             pi.target_info.num_color_targets = 1;
-            pi.target_info.has_depth_stencil_target = false;
+            pi.target_info.has_depth_stencil_target = true;
+            pi.target_info.depth_stencil_format = dev.stencil_format;
             pi.multisample_state.sample_count = msaa_samples;
             pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
             pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
@@ -574,6 +649,27 @@ namespace gpu
             pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_LINE;
             layer_fill_wireframe = dev.create_pipeline(pi);
             LOG_INFO("  layer_fill_wireframe pipeline: {}", layer_fill_wireframe != nullptr ? "OK" : "FAILED");
+
+            // Stencil chord variant (no color writes, nonzero winding INCR_WRAP / DECR_WRAP)
+            pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+            pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+            ct.blend_state.enable_blend = false;
+            ct.blend_state.enable_color_write_mask = true;
+            ct.blend_state.color_write_mask = 0;
+            pi.depth_stencil_state.enable_depth_test = false;
+            pi.depth_stencil_state.enable_depth_write = false;
+            pi.depth_stencil_state.enable_stencil_test = true;
+            pi.depth_stencil_state.compare_mask = 0xFF;
+            pi.depth_stencil_state.write_mask = 0xFF;
+            pi.depth_stencil_state.front_stencil_state = {
+                SDL_GPU_STENCILOP_KEEP, SDL_GPU_STENCILOP_INCREMENT_AND_WRAP, SDL_GPU_STENCILOP_KEEP, SDL_GPU_COMPAREOP_ALWAYS
+            };
+            pi.depth_stencil_state.back_stencil_state = {
+                SDL_GPU_STENCILOP_KEEP, SDL_GPU_STENCILOP_DECREMENT_AND_WRAP, SDL_GPU_STENCILOP_KEEP, SDL_GPU_COMPAREOP_ALWAYS
+            };
+
+            stencil_chord = dev.create_pipeline(pi);
+            LOG_INFO("  stencil_chord pipeline: {}", stencil_chord != nullptr ? "OK" : "FAILED");
         }
 
         // ---- Blit pipeline (render to swapchain, premultiplied alpha) ----
@@ -650,7 +746,127 @@ namespace gpu
             LOG_INFO("  line2 pipeline: {}", line2 != nullptr ? "OK" : "FAILED");
         }
 
-        if(!solid || !color || !color_lines || !layer_fill || !layer_fill_wireframe || !blit || !selection || !line2) {
+        // ---- Analytic SDF fill pipeline (render to MSAA RT + stencil target, alpha blend) ----
+        {
+            SDL_GPUColorTargetBlendState bs = alpha_blend(true);
+            SDL_GPUColorTargetDescription ct{};
+            ct.format = rt_format;
+            ct.blend_state = bs;
+
+            SDL_GPUVertexAttribute attrs[] = {
+                { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0 },
+            };
+            SDL_GPUVertexBufferDescription vb{};
+            vb.slot = 0;
+            vb.pitch = sizeof(vertex_solid);
+            vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+            SDL_GPUGraphicsPipelineCreateInfo pi{};
+            pi.vertex_shader = sdf_vs;
+            pi.fragment_shader = sdf_fs;
+            pi.vertex_input_state.vertex_buffer_descriptions = &vb;
+            pi.vertex_input_state.num_vertex_buffers = 1;
+            pi.vertex_input_state.vertex_attributes = attrs;
+            pi.vertex_input_state.num_vertex_attributes = 1;
+            pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
+            pi.target_info.color_target_descriptions = &ct;
+            pi.target_info.num_color_targets = 1;
+            pi.target_info.has_depth_stencil_target = true;
+            pi.target_info.depth_stencil_format = dev.stencil_format;
+            pi.multisample_state.sample_count = msaa_samples;
+            pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+            pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+
+            sdf_fill = dev.create_pipeline(pi);
+            LOG_INFO("  sdf_fill pipeline: {}", sdf_fill != nullptr ? "OK" : "FAILED");
+        }
+
+        // ---- Analytic SDF outline pipeline (render to MSAA RT without stencil, additive blend) ----
+        {
+            SDL_GPUColorTargetBlendState bs = additive_blend();
+            SDL_GPUColorTargetDescription ct{};
+            ct.format = rt_format;
+            ct.blend_state = bs;
+
+            SDL_GPUVertexAttribute attrs[] = {
+                { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0 },
+            };
+            SDL_GPUVertexBufferDescription vb{};
+            vb.slot = 0;
+            vb.pitch = sizeof(vertex_solid);
+            vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+            SDL_GPUGraphicsPipelineCreateInfo pi{};
+            pi.vertex_shader = sdf_outline_vs;
+            pi.fragment_shader = sdf_outline_fs;
+            pi.vertex_input_state.vertex_buffer_descriptions = &vb;
+            pi.vertex_input_state.num_vertex_buffers = 1;
+            pi.vertex_input_state.vertex_attributes = attrs;
+            pi.vertex_input_state.num_vertex_attributes = 1;
+            pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLESTRIP;
+            pi.target_info.color_target_descriptions = &ct;
+            pi.target_info.num_color_targets = 1;
+            pi.target_info.has_depth_stencil_target = false;
+            pi.multisample_state.sample_count = msaa_samples;
+            pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+            pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+
+            sdf_outline = dev.create_pipeline(pi);
+            LOG_INFO("  sdf_outline pipeline: {}", sdf_outline != nullptr ? "OK" : "FAILED");
+        }
+
+        // ---- Stencil circular-arc lens pipeline (no color writes, nonzero winding INCR_WRAP / DECR_WRAP) ----
+        {
+            SDL_GPUColorTargetDescription ct{};
+            ct.format = rt_format;
+            ct.blend_state.enable_blend = false;
+            ct.blend_state.enable_color_write_mask = true;
+            ct.blend_state.color_write_mask = 0;
+
+            SDL_GPUVertexAttribute attrs[] = {
+                { 0, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, 0 },
+                { 1, 0, SDL_GPU_VERTEXELEMENTFORMAT_FLOAT2, sizeof(float) * 2 },
+                { 2, 0, SDL_GPU_VERTEXELEMENTFORMAT_UINT, sizeof(float) * 4 },
+            };
+            SDL_GPUVertexBufferDescription vb{};
+            vb.slot = 0;
+            vb.pitch = sizeof(vertex_arc_lens);
+            vb.input_rate = SDL_GPU_VERTEXINPUTRATE_VERTEX;
+
+            SDL_GPUGraphicsPipelineCreateInfo pi{};
+            pi.vertex_shader = stencil_arc_vs;
+            pi.fragment_shader = stencil_arc_fs;
+            pi.vertex_input_state.vertex_buffer_descriptions = &vb;
+            pi.vertex_input_state.num_vertex_buffers = 1;
+            pi.vertex_input_state.vertex_attributes = attrs;
+            pi.vertex_input_state.num_vertex_attributes = 3;
+            pi.primitive_type = SDL_GPU_PRIMITIVETYPE_TRIANGLELIST;
+            pi.target_info.color_target_descriptions = &ct;
+            pi.target_info.num_color_targets = 1;
+            pi.target_info.has_depth_stencil_target = true;
+            pi.target_info.depth_stencil_format = dev.stencil_format;
+            pi.depth_stencil_state.enable_depth_test = false;
+            pi.depth_stencil_state.enable_depth_write = false;
+            pi.depth_stencil_state.enable_stencil_test = true;
+            pi.depth_stencil_state.compare_mask = 0xFF;
+            pi.depth_stencil_state.write_mask = 0xFF;
+            pi.depth_stencil_state.front_stencil_state = {
+                SDL_GPU_STENCILOP_KEEP, SDL_GPU_STENCILOP_INCREMENT_AND_WRAP, SDL_GPU_STENCILOP_KEEP, SDL_GPU_COMPAREOP_ALWAYS
+            };
+            pi.depth_stencil_state.back_stencil_state = {
+                SDL_GPU_STENCILOP_KEEP, SDL_GPU_STENCILOP_DECREMENT_AND_WRAP, SDL_GPU_STENCILOP_KEEP, SDL_GPU_COMPAREOP_ALWAYS
+            };
+            pi.multisample_state.sample_count = msaa_samples;
+            pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_FILL;
+            pi.rasterizer_state.cull_mode = SDL_GPU_CULLMODE_NONE;
+            pi.rasterizer_state.front_face = SDL_GPU_FRONTFACE_COUNTER_CLOCKWISE;
+
+            stencil_arc = dev.create_pipeline(pi);
+            LOG_INFO("  stencil_arc pipeline: {}", stencil_arc != nullptr ? "OK" : "FAILED");
+        }
+
+        if(!solid || !color || !color_lines || !layer_fill || !layer_fill_wireframe || !blit || !selection || !line2 ||
+           !sdf_fill || !sdf_outline || !stencil_chord || !stencil_arc || !stencil_cover) {
             LOG_ERROR("One or more GPU pipelines failed to create");
             cleanup(dev);
             return false;
@@ -673,9 +889,15 @@ namespace gpu
         dev.release_pipeline(selection_blend);
         dev.release_pipeline(line2);
         dev.release_pipeline(line2_additive);
+        dev.release_pipeline(sdf_fill);
+        dev.release_pipeline(sdf_outline);
+        dev.release_pipeline(stencil_chord);
+        dev.release_pipeline(stencil_arc);
+        dev.release_pipeline(stencil_cover);
         dev.release_sampler(nearest_sampler);
         solid = color = color_lines = layer_fill = layer_fill_wireframe = blit = blit_blend_premultiplied = nullptr;
         selection = selection_blend = line2 = line2_additive = nullptr;
+        sdf_fill = sdf_outline = stencil_chord = stencil_arc = stencil_cover = nullptr;
         nearest_sampler = nullptr;
     }
 

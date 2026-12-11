@@ -2678,6 +2678,11 @@ namespace gerber_lib
                 matrix mat = matrix::rotate(rotation);
                 mat = matrix::multiply(mat, matrix::translate(net->end));
                 pos = transform_point(mat, pos);
+                gerber_error_code err = ok;
+                if(drawer.draw_analytic_circle(pos, diameter / 2.0, polarity, net, err)) {
+                    CHECK(err);
+                    break;
+                }
                 gerber_draw_element e(pos, 0, 360, diameter / 2);
                 CHECK(drawer.fill_elements(&e, 1, polarity, net));
                 break;
@@ -2792,6 +2797,11 @@ namespace gerber_lib
             return draw_circle(drawer, net, net->start, thickness);
         }
 
+        gerber_error_code err = ok;
+        if(drawer.draw_analytic_capsule(start, end, thickness, net->level->polarity, net, err)) {
+            return err;
+        }
+
         double dx = end.x - start.x;
         double dy = end.y - start.y;
 
@@ -2875,6 +2885,10 @@ namespace gerber_lib
 
     gerber_error_code gerber_file::draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius) const
     {
+        gerber_error_code err = ok;
+        if(drawer.draw_analytic_circle(pos, radius, net->level->polarity, net, err)) {
+            return err;
+        }
         gerber_draw_element e(pos, 0.0, 360.0, radius);
         return drawer.fill_elements(&e, 1, net->level->polarity, net);
     }
@@ -2889,6 +2903,11 @@ namespace gerber_lib
         double start_angle = arc.start_angle;
         double end_angle = arc.end_angle;
         double radius = arc.size.x / 2;
+
+        gerber_error_code err = ok;
+        if(drawer.draw_analytic_arc(pos, radius, start_angle, end_angle, thickness / 2.0, net->level->polarity, net, err)) {
+            return err;
+        }
 
         double r = thickness / 2;
         double inner_radius = radius - r;
@@ -3008,6 +3027,10 @@ namespace gerber_lib
         if(width > height) {
             vec2d tl2{ tl1.x + h2, tl1.y };
             vec2d br2{ br1.x - h2, br1.y };
+            gerber_error_code err = ok;
+            if(drawer.draw_analytic_capsule({ tl2.x, center.y }, { br2.x, center.y }, h2, net->level->polarity, net, err)) {
+                return err;
+            }
             el[0] = gerber_draw_element({ tl2.x, center.y }, 90, 270, h2);
             el[1] = gerber_draw_element(tl2, { br2.x, tl1.y });
             el[2] = gerber_draw_element({ br2.x, center.y }, 270, 450, h2);
@@ -3016,6 +3039,10 @@ namespace gerber_lib
         }
         vec2d tl2{ tl1.x, tl1.y + w2 };
         vec2d br2{ br1.x, br1.y - w2 };
+        gerber_error_code err = ok;
+        if(drawer.draw_analytic_capsule({ center.x, tl2.y }, { center.x, br2.y }, w2, net->level->polarity, net, err)) {
+            return err;
+        }
         el[0] = gerber_draw_element({ center.x, tl2.y }, 180, 360, w2);
         el[1] = gerber_draw_element({ br2.x, tl2.y }, br2);
         el[2] = gerber_draw_element({ center.x, br2.y }, 0, 180, w2);

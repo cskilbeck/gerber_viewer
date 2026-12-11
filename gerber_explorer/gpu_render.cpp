@@ -249,13 +249,104 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
 {
     auto &res = layer.gpu_resources;
     auto &rt = gpu_render_target;
+    auto const &drawer = *layer.drawer;
 
-    if(!rt.color_texture) return;
+    if(!rt.color_texture || !rt.stencil_texture) return;
 
-    uint8_t fill_flag = entity_flags_t::fill;
-    uint8_t clear_flag = entity_flags_t::clear;
+    float pixel_scale = SDL_GetWindowPixelDensity(window);
+    if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+    vec2d const scale = view_scale();
+    float const ppwu = static_cast<float>(std::min(scale.x, scale.y) * pixel_scale);
+    float const world_pad = 2.0f / std::max(ppwu, 1e-6f);
 
-    // ---- Render to MSAA render target ----
+    // ---- Wireframe mode: crisp analytic outlines of all primitives & region boundaries ----
+    if(settings.wireframe) {
+        SDL_GPUColorTargetInfo ct{};
+        ct.texture = rt.color_texture;
+        ct.load_op = SDL_GPU_LOADOP_CLEAR;
+        ct.clear_color = { 0, 0, 0, 0 };
+        if(rt.sample_count != SDL_GPU_SAMPLECOUNT_1) {
+            ct.store_op = SDL_GPU_STOREOP_RESOLVE_AND_STORE;
+            ct.resolve_texture = rt.resolve_texture;
+        } else {
+            ct.store_op = SDL_GPU_STOREOP_STORE;
+        }
+
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
+        float const wire_thick = 1.25f * pixel_scale;
+
+        auto draw_sdf_wire = [&](SDL_GPUBuffer *prim_buf, uint32_t count) {
+            if(!prim_buf || count == 0 || !res.flags_buffer || !gpu_quad_vbo) return;
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_outline);
+            struct {
+                gpu::matrix transform;
+                float ppwu;
+                float thickness_px;
+                uint32_t first_instance;
+                uint32_t wireframe_mode;
+                uint32_t red_flag;
+                uint32_t green_flag;
+                uint32_t blue_flag;
+                uint32_t _pad0;
+            } uni{};
+            uni.transform = world_matrix;
+            uni.ppwu = ppwu;
+            uni.thickness_px = wire_thick;
+            uni.first_instance = 0;
+            uni.wireframe_mode = 1;
+            SDL_PushGPUVertexUniformData(cmd, 0, &uni, sizeof(uni));
+
+            SDL_GPUBuffer *sbufs[] = { prim_buf, res.flags_buffer };
+            SDL_BindGPUVertexStorageBuffers(pass, 0, sbufs, 2);
+            SDL_GPUBufferBinding qvb{};
+            qvb.buffer = gpu_quad_vbo;
+            SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+            SDL_DrawGPUPrimitives(pass, 4, count, 0, 0);
+        };
+
+        draw_sdf_wire(res.sdf_prim_buffer, res.num_sdf_prims);
+        draw_sdf_wire(res.outline_arc_buffer, res.num_outline_arcs);
+
+        if(res.line_instance_buffer && res.line_vertex_buffer && res.flags_buffer && gpu_quad_vbo && res.num_lines > 0) {
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.line2);
+            struct {
+                gpu::matrix transform;
+                float viewport_size[2];
+                float thickness;
+                uint32_t red_flag;
+                uint32_t green_flag;
+                uint32_t blue_flag;
+                float _pad[2];
+            } line_uni{};
+            line_uni.transform = world_matrix;
+            line_uni.viewport_size[0] = viewport_width * pixel_scale;
+            line_uni.viewport_size[1] = viewport_height * pixel_scale;
+            line_uni.thickness = wire_thick;
+            line_uni.red_flag = entity_flags_t::fill | entity_flags_t::clear;
+            SDL_PushGPUVertexUniformData(cmd, 0, &line_uni, sizeof(line_uni));
+
+            gpu::colorf4 red_c(gpu::colors::red);
+            gpu::colorf4 black_c(gpu::colors::black);
+            struct { float thickness; float _pad[3]; float red[4], green[4], blue[4]; } line_fs{};
+            line_fs.thickness = wire_thick;
+            memcpy(line_fs.red, red_c.f, 16);
+            memcpy(line_fs.green, black_c.f, 16);
+            memcpy(line_fs.blue, black_c.f, 16);
+            SDL_PushGPUFragmentUniformData(cmd, 0, &line_fs, sizeof(line_fs));
+
+            SDL_GPUBuffer *storage_bufs[] = { res.line_instance_buffer, res.line_vertex_buffer, res.flags_buffer };
+            SDL_BindGPUVertexStorageBuffers(pass, 0, storage_bufs, 3);
+            SDL_GPUBufferBinding qvb{};
+            qvb.buffer = gpu_quad_vbo;
+            SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+            SDL_DrawGPUPrimitives(pass, 4, res.num_lines, 0, 0);
+        }
+
+        SDL_EndGPURenderPass(pass);
+        return;
+    }
+
+    // ---- Solid fill mode: painter's-order analytic SDF + direct tris + stencil-then-cover regions ----
     {
         SDL_GPUColorTargetInfo ct{};
         ct.texture = rt.color_texture;
@@ -268,28 +359,31 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
             ct.store_op = SDL_GPU_STOREOP_STORE;
         }
 
+        SDL_GPUDepthStencilTargetInfo dst{};
+        dst.texture = rt.stencil_texture;
+        dst.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        dst.store_op = SDL_GPU_STOREOP_DONT_CARE;
+        dst.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+        dst.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        dst.clear_stencil = 0;
+
         bool const has_outline_mask = outline_layer != nullptr &&
                                       outline_layer->gpu_resources.mask_vertex_buffer != nullptr &&
                                       outline_layer->gpu_resources.mask_index_buffer != nullptr &&
                                       outline_layer->gpu_resources.mask_num_indices > 0;
 
-        // For inverted layers, clear to red (fill) when no mask is ready, or draw mask in red
-        if(layer.invert) {
-            if(!has_outline_mask) {
-                ct.clear_color = { 1, 0, 0, 0 };
-            }
-            std::swap(fill_flag, clear_flag);
+        if(layer.invert && !has_outline_mask) {
+            ct.clear_color = { 1, 0, 0, 0 };
         }
 
-        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
-        // Default viewport matches render target dimensions
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dst);
+        SDL_SetGPUStencilReference(pass, 0);
 
         // If inverted with outline mask, draw the mask in red first
         if(layer.invert && has_outline_mask) {
             auto &mask_res = outline_layer->gpu_resources;
             SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.solid);
 
-            // Push uniforms: transform + color
             struct {
                 gpu::matrix transform;
                 float color[4];
@@ -312,50 +406,116 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
             SDL_DrawGPUIndexedPrimitives(pass, mask_res.mask_num_indices, 1, 0, 0, 0);
         }
 
-        // Draw layer fill
-        SDL_BindGPUGraphicsPipeline(pass, settings.wireframe ? gpu_pipelines.layer_fill_wireframe : gpu_pipelines.layer_fill);
+        for(auto const &batch : drawer.batches) {
+            bool const eff_clear = batch.is_clear != layer.invert;
 
-        // Vertex uniforms: transform + draw_flags
-        struct {
-            gpu::matrix transform;
-            int32_t draw_flags;
-            int32_t _pad[3];
-        } layer_vs_uniforms;
-        layer_vs_uniforms.transform = world_matrix;
-        layer_vs_uniforms.draw_flags = entity_flags_t::fill | entity_flags_t::clear;
-        SDL_PushGPUVertexUniformData(cmd, 0, &layer_vs_uniforms, sizeof(layer_vs_uniforms));
+            switch(batch.kind) {
+            case batch_direct_tris: {
+                if(!res.flags_buffer || !res.vertex_buffer || !res.index_buffer || batch.count == 0) break;
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.layer_fill);
 
-        // Fragment uniforms: red/green/blue flags + value
-        struct {
-            int32_t red_flags;
-            int32_t green_flags;
-            int32_t blue_flags;
-            int32_t _pad;
-            float value[4];
-        } layer_fs_uniforms;
-        layer_fs_uniforms.red_flags = fill_flag;
-        layer_fs_uniforms.green_flags = clear_flag;
-        layer_fs_uniforms.blue_flags = 0;
-        layer_fs_uniforms._pad = 0;
-        layer_fs_uniforms.value[0] = 1;
-        layer_fs_uniforms.value[1] = 1;
-        layer_fs_uniforms.value[2] = 1;
-        layer_fs_uniforms.value[3] = 1;
-        SDL_PushGPUFragmentUniformData(cmd, 0, &layer_fs_uniforms, sizeof(layer_fs_uniforms));
+                struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_u{};
+                vs_u.transform = world_matrix;
+                vs_u.draw_flags = entity_flags_t::fill | entity_flags_t::clear;
+                SDL_PushGPUVertexUniformData(cmd, 0, &vs_u, sizeof(vs_u));
 
-        // Bind vertex storage buffer (flags) and draw layer geometry
-        if(res.flags_buffer && res.vertex_buffer && res.index_buffer && res.num_indices > 0) {
-            SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                struct { int32_t red_flags, green_flags, blue_flags, _pad; float value[4]; } fs_u{};
+                fs_u.red_flags = eff_clear ? 0 : 0xFF;
+                fs_u.green_flags = eff_clear ? 0xFF : 0;
+                fs_u.blue_flags = 0;
+                fs_u.value[0] = fs_u.value[1] = fs_u.value[2] = fs_u.value[3] = 1.0f;
+                SDL_PushGPUFragmentUniformData(cmd, 0, &fs_u, sizeof(fs_u));
 
-            SDL_GPUBufferBinding vb{};
-            vb.buffer = res.vertex_buffer;
-            SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                SDL_GPUBufferBinding vb{}; vb.buffer = res.vertex_buffer;
+                SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                SDL_GPUBufferBinding ib{}; ib.buffer = res.index_buffer;
+                SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+                SDL_DrawGPUIndexedPrimitives(pass, batch.count, 1, batch.first, 0, 0);
+            } break;
 
-            SDL_GPUBufferBinding ib{};
-            ib.buffer = res.index_buffer;
-            SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            case batch_sdf_prims: {
+                if(!res.sdf_prim_buffer || !res.flags_buffer || !gpu_quad_vbo || batch.count == 0) break;
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_fill);
 
-            SDL_DrawGPUIndexedPrimitives(pass, res.num_indices, 1, 0, 0, 0);
+                struct {
+                    gpu::matrix transform;
+                    float world_pad;
+                    uint32_t first_instance;
+                    uint32_t draw_flags;
+                    uint32_t invert_layer;
+                    uint32_t red_flag;
+                    uint32_t green_flag;
+                    uint32_t blue_flag;
+                    uint32_t _pad0;
+                } sdf_u{};
+                sdf_u.transform = world_matrix;
+                sdf_u.world_pad = world_pad;
+                sdf_u.first_instance = batch.first;
+                sdf_u.draw_flags = 0;
+                sdf_u.invert_layer = layer.invert ? 1u : 0u;
+                SDL_PushGPUVertexUniformData(cmd, 0, &sdf_u, sizeof(sdf_u));
+
+                SDL_GPUBuffer *sbufs[] = { res.sdf_prim_buffer, res.flags_buffer };
+                SDL_BindGPUVertexStorageBuffers(pass, 0, sbufs, 2);
+                SDL_GPUBufferBinding qvb{}; qvb.buffer = gpu_quad_vbo;
+                SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+                SDL_DrawGPUPrimitives(pass, 4, batch.count, 0, 0);
+            } break;
+
+            case batch_stencil_region: {
+                if(!res.flags_buffer || !res.stencil_cover_buffer || batch.cover_count == 0) break;
+
+                // Step A: Stencil chord fan
+                if(res.stencil_chord_buffer && batch.count > 0) {
+                    SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_chord);
+
+                    struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_u{};
+                    vs_u.transform = world_matrix;
+                    vs_u.draw_flags = entity_flags_t::fill | entity_flags_t::clear;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &vs_u, sizeof(vs_u));
+
+                    struct { int32_t red_flags, green_flags, blue_flags, _pad; float value[4]; } fs_u{};
+                    fs_u.red_flags = 0xFF;
+                    fs_u.value[0] = fs_u.value[1] = fs_u.value[2] = fs_u.value[3] = 1.0f;
+                    SDL_PushGPUFragmentUniformData(cmd, 0, &fs_u, sizeof(fs_u));
+
+                    SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                    SDL_GPUBufferBinding vb{}; vb.buffer = res.stencil_chord_buffer;
+                    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                    SDL_DrawGPUPrimitives(pass, batch.count, 1, batch.first, 0);
+                }
+
+                // Step B: Stencil exact circular-arc lenses
+                if(res.stencil_arc_buffer && batch.arc_count > 0) {
+                    SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_arc);
+
+                    struct { gpu::matrix transform; uint32_t draw_flags; uint32_t _pad[3]; } arc_u{};
+                    arc_u.transform = world_matrix;
+                    arc_u.draw_flags = 0;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &arc_u, sizeof(arc_u));
+
+                    SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                    SDL_GPUBufferBinding vb{}; vb.buffer = res.stencil_arc_buffer;
+                    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                    SDL_DrawGPUPrimitives(pass, batch.arc_count, 1, batch.arc_first, 0);
+                }
+
+                // Step C: Cover quad (writes color where stencil != 0 and resets stencil to 0)
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover);
+                struct { gpu::matrix transform; float color[4]; } cover_u{};
+                cover_u.transform = world_matrix;
+                cover_u.color[0] = eff_clear ? 0.0f : 1.0f;
+                cover_u.color[1] = eff_clear ? 1.0f : 0.0f;
+                cover_u.color[2] = 0.0f;
+                cover_u.color[3] = 1.0f;
+                SDL_PushGPUVertexUniformData(cmd, 0, &cover_u, sizeof(cover_u));
+
+                SDL_GPUBufferBinding cvb{}; cvb.buffer = res.stencil_cover_buffer;
+                SDL_BindGPUVertexBuffers(pass, 0, &cvb, 1);
+                SDL_DrawGPUPrimitives(pass, batch.cover_count, 1, batch.cover_first, 0);
+            } break;
+            }
         }
 
         SDL_EndGPURenderPass(pass);
@@ -370,12 +530,28 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
 {
     auto &res = selected_layer->gpu_resources;
     auto &rt = gpu_render_target;
+    auto const &drawer = *selected_layer->drawer;
 
-    if(!rt.color_texture || !res.ready || !res.flags_buffer || !res.vertex_buffer || !res.index_buffer || res.num_indices == 0) return;
+    if(!rt.color_texture || !rt.stencil_texture || !res.ready || !res.flags_buffer) return;
+
+    float pixel_scale = SDL_GetWindowPixelDensity(window);
+    if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+    vec2d const scale = view_scale();
+    float const ppwu = static_cast<float>(std::min(scale.x, scale.y) * pixel_scale);
+    float const world_pad = 2.0f / std::max(ppwu, 1e-6f);
 
     uint8_t draw_flags = entity_flags_t::selected | entity_flags_t::active | entity_flags_t::hovered;
 
-    // ---- Step 1: Selection fill to MSAA RT ----
+    // Fast check: which selection flags are active on any entity?
+    uint8_t active_sel_mask = 0;
+    for(auto const &e : drawer.entities) {
+        active_sel_mask |= static_cast<uint8_t>(e.flags & draw_flags);
+    }
+    if(active_sel_mask == 0) {
+        return;
+    }
+
+    // ---- Step 1: Selection fill to MSAA RT + Stencil ----
     {
         SDL_GPUColorTargetInfo ct{};
         ct.texture = rt.color_texture;
@@ -388,33 +564,128 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
             ct.store_op = SDL_GPU_STOREOP_STORE;
         }
 
-        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
+        SDL_GPUDepthStencilTargetInfo dst{};
+        dst.texture = rt.stencil_texture;
+        dst.load_op = SDL_GPU_LOADOP_DONT_CARE;
+        dst.store_op = SDL_GPU_STOREOP_DONT_CARE;
+        dst.stencil_load_op = SDL_GPU_LOADOP_CLEAR;
+        dst.stencil_store_op = SDL_GPU_STOREOP_DONT_CARE;
+        dst.clear_stencil = 0;
 
-        SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.layer_fill);
+        SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, &dst);
+        SDL_SetGPUStencilReference(pass, 0);
 
-        // Vertex uniforms: world_matrix + draw_flags (only selection-flagged entities)
-        struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_uni;
-        vs_uni.transform = world_matrix;
-        vs_uni.draw_flags = draw_flags;
-        SDL_PushGPUVertexUniformData(cmd, 0, &vs_uni, sizeof(vs_uni));
+        // 1a. Direct convex fill triangles
+        if(res.vertex_buffer && res.index_buffer && res.num_indices > 0) {
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.layer_fill);
 
-        // Fragment uniforms: map hovered→R, selected→G, active→B
-        struct { int32_t red_flags, green_flags, blue_flags, _pad; float value[4]; } fs_uni;
-        fs_uni.red_flags = entity_flags_t::hovered;
-        fs_uni.green_flags = entity_flags_t::selected;
-        fs_uni.blue_flags = entity_flags_t::active;
-        fs_uni._pad = 0;
-        fs_uni.value[0] = fs_uni.value[1] = fs_uni.value[2] = fs_uni.value[3] = 1.0f;
-        SDL_PushGPUFragmentUniformData(cmd, 0, &fs_uni, sizeof(fs_uni));
+            struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_uni{};
+            vs_uni.transform = world_matrix;
+            vs_uni.draw_flags = draw_flags;
+            SDL_PushGPUVertexUniformData(cmd, 0, &vs_uni, sizeof(vs_uni));
 
-        SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+            struct { int32_t red_flags, green_flags, blue_flags, _pad; float value[4]; } fs_uni{};
+            fs_uni.red_flags = entity_flags_t::hovered;
+            fs_uni.green_flags = entity_flags_t::selected;
+            fs_uni.blue_flags = entity_flags_t::active;
+            fs_uni.value[0] = fs_uni.value[1] = fs_uni.value[2] = fs_uni.value[3] = 1.0f;
+            SDL_PushGPUFragmentUniformData(cmd, 0, &fs_uni, sizeof(fs_uni));
 
-        SDL_GPUBufferBinding vb{}; vb.buffer = res.vertex_buffer;
-        SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
-        SDL_GPUBufferBinding ib{}; ib.buffer = res.index_buffer;
-        SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+            SDL_GPUBufferBinding vb{}; vb.buffer = res.vertex_buffer;
+            SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+            SDL_GPUBufferBinding ib{}; ib.buffer = res.index_buffer;
+            SDL_BindGPUIndexBuffer(pass, &ib, SDL_GPU_INDEXELEMENTSIZE_32BIT);
+            SDL_DrawGPUIndexedPrimitives(pass, res.num_indices, 1, 0, 0, 0);
+        }
 
-        SDL_DrawGPUIndexedPrimitives(pass, res.num_indices, 1, 0, 0, 0);
+        // 1b. Analytic SDF primitives
+        if(res.sdf_prim_buffer && res.num_sdf_prims > 0 && gpu_quad_vbo) {
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_fill);
+
+            struct {
+                gpu::matrix transform;
+                float world_pad;
+                uint32_t first_instance;
+                uint32_t draw_flags;
+                uint32_t invert_layer;
+                uint32_t red_flag;
+                uint32_t green_flag;
+                uint32_t blue_flag;
+                uint32_t _pad0;
+            } sdf_u{};
+            sdf_u.transform = world_matrix;
+            sdf_u.world_pad = world_pad;
+            sdf_u.first_instance = 0;
+            sdf_u.draw_flags = draw_flags;
+            sdf_u.red_flag = entity_flags_t::hovered;
+            sdf_u.green_flag = entity_flags_t::selected;
+            sdf_u.blue_flag = entity_flags_t::active;
+            SDL_PushGPUVertexUniformData(cmd, 0, &sdf_u, sizeof(sdf_u));
+
+            SDL_GPUBuffer *sbufs[] = { res.sdf_prim_buffer, res.flags_buffer };
+            SDL_BindGPUVertexStorageBuffers(pass, 0, sbufs, 2);
+            SDL_GPUBufferBinding qvb{}; qvb.buffer = gpu_quad_vbo;
+            SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+            SDL_DrawGPUPrimitives(pass, 4, res.num_sdf_prims, 0, 0);
+        }
+
+        // 1c. Stencil-then-cover regions (up to 3 flag channels: hovered -> R, selected -> G, active -> B)
+        if(drawer.has_stencil_regions && res.stencil_cover_buffer && res.num_stencil_cover_verts > 0) {
+            struct sel_channel { uint8_t flag; float r, g, b; };
+            sel_channel const channels[3] = {
+                { entity_flags_t::hovered,  1.0f, 0.0f, 0.0f },
+                { entity_flags_t::selected, 0.0f, 1.0f, 0.0f },
+                { entity_flags_t::active,   0.0f, 0.0f, 1.0f },
+            };
+            for(auto const &ch : channels) {
+                if((active_sel_mask & ch.flag) == 0) continue;
+
+                if(res.stencil_chord_buffer && res.num_stencil_chord_verts > 0) {
+                    SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_chord);
+                    struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_u{};
+                    vs_u.transform = world_matrix;
+                    vs_u.draw_flags = ch.flag;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &vs_u, sizeof(vs_u));
+
+                    struct { int32_t red_flags, green_flags, blue_flags, _pad; float value[4]; } fs_u{};
+                    fs_u.red_flags = 0xFF;
+                    fs_u.value[0] = fs_u.value[1] = fs_u.value[2] = fs_u.value[3] = 1.0f;
+                    SDL_PushGPUFragmentUniformData(cmd, 0, &fs_u, sizeof(fs_u));
+
+                    SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                    SDL_GPUBufferBinding vb{}; vb.buffer = res.stencil_chord_buffer;
+                    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                    SDL_DrawGPUPrimitives(pass, res.num_stencil_chord_verts, 1, 0, 0);
+                }
+
+                if(res.stencil_arc_buffer && res.num_stencil_arc_verts > 0) {
+                    SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_arc);
+                    struct { gpu::matrix transform; uint32_t draw_flags; uint32_t _pad[3]; } arc_u{};
+                    arc_u.transform = world_matrix;
+                    arc_u.draw_flags = ch.flag;
+                    SDL_PushGPUVertexUniformData(cmd, 0, &arc_u, sizeof(arc_u));
+
+                    SDL_BindGPUVertexStorageBuffers(pass, 0, &res.flags_buffer, 1);
+                    SDL_GPUBufferBinding vb{}; vb.buffer = res.stencil_arc_buffer;
+                    SDL_BindGPUVertexBuffers(pass, 0, &vb, 1);
+                    SDL_DrawGPUPrimitives(pass, res.num_stencil_arc_verts, 1, 0, 0);
+                }
+
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover);
+                struct { gpu::matrix transform; float color[4]; } cover_u{};
+                cover_u.transform = world_matrix;
+                cover_u.color[0] = ch.r;
+                cover_u.color[1] = ch.g;
+                cover_u.color[2] = ch.b;
+                cover_u.color[3] = 1.0f;
+                SDL_PushGPUVertexUniformData(cmd, 0, &cover_u, sizeof(cover_u));
+
+                SDL_GPUBufferBinding cvb{}; cvb.buffer = res.stencil_cover_buffer;
+                SDL_BindGPUVertexBuffers(pass, 0, &cvb, 1);
+                SDL_DrawGPUPrimitives(pass, res.num_stencil_cover_verts, 1, 0, 0);
+            }
+        }
 
         SDL_EndGPURenderPass(pass);
     }
@@ -429,9 +700,6 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
         blit_ct.texture = swapchain_texture;
         blit_ct.load_op = SDL_GPU_LOADOP_LOAD;
         blit_ct.store_op = SDL_GPU_STOREOP_STORE;
-
-        float pixel_scale = SDL_GetWindowPixelDensity(window);
-        if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
 
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &blit_ct, 1, nullptr);
         SDL_GPUViewport vp{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,
@@ -458,8 +726,11 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
         SDL_EndGPURenderPass(pass);
     }
 
-    // ---- Step 3: Outline pass (if outline_width > 0) ----
-    if(settings.outline_width > 0.0f && res.line_instance_buffer && res.line_vertex_buffer && res.flags_buffer && gpu_quad_vbo && res.num_lines > 0) {
+    // ---- Step 3: Outline pass (straight edges via line2 + analytic SDF primitives & curved edges via sdf_outline) ----
+    bool const has_any_outlines = (res.num_lines > 0 && res.line_instance_buffer && res.line_vertex_buffer) ||
+                                  (res.num_sdf_prims > 0 && res.sdf_prim_buffer) ||
+                                  (res.num_outline_arcs > 0 && res.outline_arc_buffer);
+    if(settings.outline_width > 0.0f && has_any_outlines && res.flags_buffer && gpu_quad_vbo) {
         {
             SDL_GPUColorTargetInfo ct{};
             ct.texture = rt.color_texture;
@@ -474,61 +745,85 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
 
             SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
 
-            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.line2);
+            // 3a. Straight edges (rectangles, straight region/macro edges)
+            if(res.line_instance_buffer && res.line_vertex_buffer && res.num_lines > 0) {
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.line2);
 
-            float pixel_scale = SDL_GetWindowPixelDensity(window);
-            if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+                struct {
+                    gpu::matrix transform;
+                    float viewport_size[2];
+                    float thickness;
+                    uint32_t red_flag;
+                    uint32_t green_flag;
+                    uint32_t blue_flag;
+                    float _pad[2];
+                } line_uni{};
+                line_uni.transform = world_matrix;
+                line_uni.viewport_size[0] = viewport_width * pixel_scale;
+                line_uni.viewport_size[1] = viewport_height * pixel_scale;
+                line_uni.thickness = settings.outline_width * pixel_scale;
+                line_uni.red_flag = entity_flags_t::active;
+                line_uni.green_flag = entity_flags_t::selected;
+                line_uni.blue_flag = entity_flags_t::hovered;
+                SDL_PushGPUVertexUniformData(cmd, 0, &line_uni, sizeof(line_uni));
 
-            // Line2 vertex uniforms
-            struct {
-                gpu::matrix transform;
-                float viewport_size[2];
-                float thickness;
-                uint32_t red_flag;
-                uint32_t green_flag;
-                uint32_t blue_flag;
-                float _pad[2];
-            } line_uni;
-            line_uni.transform = world_matrix;
-            line_uni.viewport_size[0] = viewport_width * pixel_scale;
-            line_uni.viewport_size[1] = viewport_height * pixel_scale;
-            line_uni.thickness = settings.outline_width * pixel_scale;
-            line_uni.red_flag = entity_flags_t::active;
-            line_uni.green_flag = entity_flags_t::selected;
-            line_uni.blue_flag = entity_flags_t::hovered;
-            line_uni._pad[0] = line_uni._pad[1] = 0;
-            SDL_PushGPUVertexUniformData(cmd, 0, &line_uni, sizeof(line_uni));
+                gpu::colorf4 red_c(gpu::colors::red);
+                gpu::colorf4 green_c(gpu::colors::green);
+                gpu::colorf4 blue_c(gpu::colors::blue);
+                struct { float thickness; float _pad[3]; float red[4], green[4], blue[4]; } line_fs{};
+                line_fs.thickness = settings.outline_width * pixel_scale;
+                memcpy(line_fs.red, red_c.f, 16);
+                memcpy(line_fs.green, green_c.f, 16);
+                memcpy(line_fs.blue, blue_c.f, 16);
+                SDL_PushGPUFragmentUniformData(cmd, 0, &line_fs, sizeof(line_fs));
 
-            // Line2 fragment uniforms
-            // Line2 fragment colors: pure R/G/B so they write to separate RT channels
-            // The selection blit then applies the actual outline colors from those channels
-            gpu::colorf4 red_c(gpu::colors::red);
-            gpu::colorf4 green_c(gpu::colors::green);
-            gpu::colorf4 blue_c(gpu::colors::blue);
-            struct { float thickness; float _pad[3]; float red[4], green[4], blue[4]; } line_fs;
-            line_fs.thickness = settings.outline_width * pixel_scale;
-            line_fs._pad[0] = line_fs._pad[1] = line_fs._pad[2] = 0;
-            memcpy(line_fs.red, red_c.f, 16);
-            memcpy(line_fs.green, green_c.f, 16);
-            memcpy(line_fs.blue, blue_c.f, 16);
-            SDL_PushGPUFragmentUniformData(cmd, 0, &line_fs, sizeof(line_fs));
+                SDL_GPUBuffer *storage_bufs[] = { res.line_instance_buffer, res.line_vertex_buffer, res.flags_buffer };
+                SDL_BindGPUVertexStorageBuffers(pass, 0, storage_bufs, 3);
+                SDL_GPUBufferBinding qvb{}; qvb.buffer = gpu_quad_vbo;
+                SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+                SDL_DrawGPUPrimitives(pass, 4, res.num_lines, 0, 0);
+            }
 
-            // Bind 3 storage buffers for vertex shader
-            SDL_GPUBuffer *storage_bufs[] = { res.line_instance_buffer, res.line_vertex_buffer, res.flags_buffer };
-            SDL_BindGPUVertexStorageBuffers(pass, 0, storage_bufs, 3);
+            // 3b. Analytic SDF primitives + curved region boundary arcs
+            auto draw_sdf_sel_outlines = [&](SDL_GPUBuffer *prim_buf, uint32_t count) {
+                if(!prim_buf || count == 0) return;
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_outline);
+                struct {
+                    gpu::matrix transform;
+                    float ppwu;
+                    float thickness_px;
+                    uint32_t first_instance;
+                    uint32_t wireframe_mode;
+                    uint32_t red_flag;
+                    uint32_t green_flag;
+                    uint32_t blue_flag;
+                    uint32_t _pad0;
+                } uni{};
+                uni.transform = world_matrix;
+                uni.ppwu = ppwu;
+                uni.thickness_px = settings.outline_width * pixel_scale;
+                uni.first_instance = 0;
+                uni.wireframe_mode = 0;
+                uni.red_flag = entity_flags_t::active;
+                uni.green_flag = entity_flags_t::selected;
+                uni.blue_flag = entity_flags_t::hovered;
+                SDL_PushGPUVertexUniformData(cmd, 0, &uni, sizeof(uni));
 
-            // Bind quad VBO
-            SDL_GPUBufferBinding qvb{}; qvb.buffer = gpu_quad_vbo;
-            SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+                SDL_GPUBuffer *sbufs[] = { prim_buf, res.flags_buffer };
+                SDL_BindGPUVertexStorageBuffers(pass, 0, sbufs, 2);
+                SDL_GPUBufferBinding qvb{}; qvb.buffer = gpu_quad_vbo;
+                SDL_BindGPUVertexBuffers(pass, 0, &qvb, 1);
+                SDL_DrawGPUPrimitives(pass, 4, count, 0, 0);
+            };
 
-            SDL_DrawGPUPrimitives(pass, 4, res.num_lines, 0, 0);
+            draw_sdf_sel_outlines(res.sdf_prim_buffer, res.num_sdf_prims);
+            draw_sdf_sel_outlines(res.outline_arc_buffer, res.num_outline_arcs);
 
             SDL_EndGPURenderPass(pass);
         }
 
         // ---- Step 4: Blit outline to swapchain ----
         {
-            // Outline blit colors from settings
             auto const &oc = settings.outline_color;
             gpu::color outline_color = ((uint32_t)(oc.r * 255) & 0xff)
                                     | (((uint32_t)(oc.g * 255) & 0xff) << 8)
@@ -541,9 +836,6 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
             blit_ct.texture = swapchain_texture;
             blit_ct.load_op = SDL_GPU_LOADOP_LOAD;
             blit_ct.store_op = SDL_GPU_STOREOP_STORE;
-
-            float pixel_scale = SDL_GetWindowPixelDensity(window);
-            if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
 
             SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &blit_ct, 1, nullptr);
             SDL_GPUViewport vp{ viewport_xpos * pixel_scale, viewport_ypos * pixel_scale,

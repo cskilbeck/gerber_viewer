@@ -4,6 +4,7 @@
 
 #include <cstring>
 #include <cstdint>
+#include <vector>
 
 #include "gerber_lib.h"
 #include "gerber_draw.h"
@@ -62,28 +63,61 @@ namespace gerber
     }
 
     //////////////////////////////////////////////////////////////////////
+    // Exact contour segment (line or <= 90-degree circular sub-arc) for CPU picking & mask generation
 
-    struct tess_arena_t : gerber_lib::gerber_arena<1ULL << 30, 16>
+    struct contour_segment
     {
-        tess_arena_t() : gerber_arena()
-        {
-            memset(&tess_alloc, 0, sizeof(tess_alloc));
-            tess_alloc.memalloc = tess_allocate;
-            tess_alloc.memfree = tess_free;
-            tess_alloc.userData = (void *)this;
-        }
+        gerber_lib::vec2d p0{};
+        gerber_lib::vec2d p1{};
+        gerber_lib::vec2d center{};
+        double radius{ 0.0 };
+        double start_rad{ 0.0 };
+        double end_rad{ 0.0 };
+        bool is_arc{ false };
+    };
 
-        static void *tess_allocate(void *userData, unsigned int size)
-        {
-            auto arena = (tess_arena_t *)userData;
-            return arena->alloc(size);
-        }
+    struct pick_contour
+    {
+        uint32_t seg_first{};
+        uint32_t seg_count{};
+        gerber_lib::rect bounds{};
+    };
 
-        static void tess_free([[maybe_unused]] void *userData, [[maybe_unused]] void *ptr)
-        {
-        }
+    enum pick_item_kind : uint8_t
+    {
+        pick_sdf = 0,
+        pick_contour_kind = 1,
+    };
 
-        TESSalloc tess_alloc{};
+    struct pick_item
+    {
+        uint32_t index{};        // index into sdf_primitives or pick_contours
+        uint8_t kind{};          // pick_item_kind
+        uint8_t is_clear{};      // 0 = dark/fill, 1 = clear
+        uint16_t _pad{};
+    };
+
+    //////////////////////////////////////////////////////////////////////
+    // Painter's-order GPU draw batch
+
+    enum draw_batch_kind : uint8_t
+    {
+        batch_direct_tris = 0,      // indexed triangles in fill_vertices / fill_indices
+        batch_sdf_prims = 1,        // instanced SDF quads in sdf_primitives
+        batch_stencil_region = 2,   // stencil_chord_verts + stencil_arc_verts -> stencil_cover_verts
+    };
+
+    struct draw_batch
+    {
+        draw_batch_kind kind{ batch_direct_tris };
+        bool is_clear{ false };
+        uint16_t contour_count{ 0 };    // caps stacked stencil contours per batch to avoid 8-bit wrap
+        uint32_t first{ 0 };            // start index (direct_tris), instance (sdf_prims), or chord vert (stencil_region)
+        uint32_t count{ 0 };            // count of indices, instances, or chord verts
+        uint32_t arc_first{ 0 };        // stencil_region: start vertex in stencil_arc_verts
+        uint32_t arc_count{ 0 };        // stencil_region: vertex count in stencil_arc_verts
+        uint32_t cover_first{ 0 };      // stencil_region: start vertex in stencil_cover_verts
+        uint32_t cover_count{ 0 };      // stencil_region: vertex count in stencil_cover_verts
     };
 
     //////////////////////////////////////////////////////////////////////
@@ -91,12 +125,11 @@ namespace gerber
     struct tesselator_entity
     {
         gerber_lib::gerber_net *net{};
-        int outline_offset;                  // offset into outline vertices
-        int outline_size{};                  // # of vertices in the outline
-        int contour_offset{};               // offset into contour_sizes arena
-        int num_contours{};                 // # of contours
-        int flags;                           // see entity_flags_t
-        gerber_lib::rect bounds{};           // for picking speedup
+        uint32_t pick_first{};
+        uint32_t pick_count{};
+        int num_contours{};             // # of contours (used in Info panel for regions)
+        int flags{};                    // see entity_flags_t
+        gerber_lib::rect bounds{};      // exact bounding box for picking speedup
 
         int entity_id() const
         {
@@ -125,11 +158,15 @@ namespace gerber
     };
 
     //////////////////////////////////////////////////////////////////////
+    // Resolution-independent Gerber drawer:
+    //   - Phase 2: Analytic SDF primitives (circles, capsules, arc strokes, rings)
+    //   - Phase 3: Direct convex tris + Exact GPU Stencil-Then-Cover with circular-arc lenses
+    // Zero zoom-dependent retessellation, zero pop-in at any zoom level.
 
     struct gerber_drawer : gerber_lib::gerber_draw_interface
     {
         using vec2f = gerber_lib::vec2f;
-        using vert = vec2f;
+        using vec2d = gerber_lib::vec2d;
 
         gerber_drawer() = default;
 
@@ -141,33 +178,42 @@ namespace gerber
         void init(gerber_layer const *for_layer)
         {
             layer = for_layer;
-            boundary_arena.init();
-            interior_arena.init();
             entities.init();
-            temp_points.init();
-            outline_lines.init();
-            outline_vertices.init();
             entity_flags.init();
             fill_vertices.init();
             fill_indices.init();
-            contour_sizes.init();
+            sdf_primitives.init();
+            stencil_chord_verts.init();
+            stencil_arc_verts.init();
+            stencil_cover_verts.init();
+            outline_lines.init();
+            outline_vertices.init();
+            outline_arcs.init();
+            pick_items.init();
+            pick_contours.init();
+            pick_segments.init();
         }
 
         // setup from a parsed gerber file
         void set_gerber(gerber_lib::gerber_file *g) override;
 
-        // callback to create draw calls from elements
+        // analytic fast-paths (Phase 2)
+        bool draw_analytic_circle(vec2d const &center, double radius, gerber_lib::gerber_polarity polarity, gerber_lib::gerber_net *net,
+                                  gerber_lib::gerber_error_code &err) override;
+        bool draw_analytic_capsule(vec2d const &p0, vec2d const &p1, double radius, gerber_lib::gerber_polarity polarity, gerber_lib::gerber_net *net,
+                                   gerber_lib::gerber_error_code &err) override;
+        bool draw_analytic_arc(vec2d const &center, double radius, double start_degrees, double end_degrees, double half_width,
+                               gerber_lib::gerber_polarity polarity, gerber_lib::gerber_net *net, gerber_lib::gerber_error_code &err) override;
+
+        // general contours (Phase 3)
         gerber_lib::gerber_error_code fill_elements(gerber_lib::gerber_draw_element const *elements, size_t num_elements, gerber_lib::gerber_polarity polarity,
                                                     gerber_lib::gerber_net *gnet) override;
 
-        // admin for tesselation etc
         void clear();
-        void new_entity(gerber_lib::gerber_net *net, int flags);
-        void append_points(size_t offset);
-        void finish_entity();
-        void finalize();
+        void release();
+        void create_mask();
 
-        // picking/selection
+        // exact analytic picking/selection
         void clear_entity_flags(int flags);
         int flag_entities_at_point(gerber_lib::vec2d point, int clear_flags, int set_flags);
         int flag_touching_entities(gerber_lib::rect const &world_rect, int clear_flags, int set_flags);
@@ -175,31 +221,54 @@ namespace gerber
         void find_entities_at_point(gerber_lib::vec2d point, std::vector<int> &indices);
         void select_hovered_entities();
 
-        void release();
-        void create_mask();
+        bool point_in_entity(tesselator_entity const &e, vec2d const &pt) const;
+        bool rect_touches_entity(tesselator_entity const &e, gerber_lib::rect const &world_rect) const;
+
+        bool has_geometry() const
+        {
+            return !batches.empty();
+        }
 
         gerber_layer const *layer{};
         bool got_mask{ false };
         std::string const &name() const;
         solid_shape mask{};    // only used if it's an outline layer
 
-        // ===== TESSELATION =====
-        tesselation_quality_t tesselation_quality{ tesselation_quality::medium };
-        double pixels_per_world_unit{0};  // 0 = use fixed quality table, >0 = dynamic (0.5px error)
-        int current_flag{ entity_flags_t::none };
-        int base_vert{};
         int current_entity_id{ -1 };
-        TESStesselator *boundary_stesselator{};
-        tess_arena_t boundary_arena;
-        tess_arena_t interior_arena;
+
+        // Painter's-order GPU draw batches
+        std::vector<draw_batch> batches;
+        bool has_stencil_regions{ false };
+
+        // Entities & flags
         typed_arena<tesselator_entity> entities;
-        typed_arena<int> contour_sizes;
-        typed_arena<vec2f> temp_points;
-        typed_arena<gpu::line_instance> outline_lines;
-        typed_arena<vec2f> outline_vertices;
         typed_arena<uint8_t> entity_flags;    // one byte per entity
+
+        // Direct convex fill triangles (rectangles, rotated macro lines, convex straight polygons)
         typed_arena<gpu::vertex_entity> fill_vertices;
         typed_arena<uint32_t> fill_indices;
+
+        // Phase 2: Analytic SDF primitives (circles, capsules, arc strokes, rings)
+        typed_arena<gpu::sdf_primitive> sdf_primitives;
+
+        // Phase 3: Stencil-then-cover buffers for general/curved contours
+        typed_arena<gpu::vertex_entity> stencil_chord_verts;
+        typed_arena<gpu::vertex_arc_lens> stencil_arc_verts;
+        typed_arena<gpu::vertex_solid> stencil_cover_verts;
+
+        // Analytic outlines (straight edges via line2, curved region edges via sdf_outline)
+        typed_arena<gpu::line_instance> outline_lines;
+        typed_arena<vec2f> outline_vertices;
+        typed_arena<gpu::sdf_primitive> outline_arcs;
+
+        // Exact CPU picking geometry
+        typed_arena<pick_item> pick_items;
+        typed_arena<pick_contour> pick_contours;
+        typed_arena<contour_segment> pick_segments;
+
+    private:
+        tesselator_entity &ensure_entity(gerber_lib::gerber_net *net, bool is_clear);
+        void append_sdf_primitive(gpu::sdf_primitive const &prim, gerber_lib::rect const &prim_bounds, gerber_lib::gerber_net *net);
     };
 
 }    // namespace gerber

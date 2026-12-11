@@ -144,8 +144,6 @@ struct gerber_explorer : gpu_window
         job_type_export = 8,
     };
 
-    gerber::tesselation_quality_t tesselate_quality{ gerber::tesselation_quality::medium };
-
     void set_mouse_mode(mouse_drag_action action);
 
     double last_frame_cpu_time{};
@@ -247,20 +245,13 @@ struct gerber_explorer : gpu_window
 
     std::mutex layer_drawer_mutex;
 
-    bool retesselate{ false };
-
-    double last_tess_ppwu{0};               // pixels_per_world_unit used for last tesselation
-    double prev_frame_ppwu{0};              // pixels_per_world_unit from previous frame
-    double dynamic_tess_debounce_start{0};   // timestamp when scale change detected
-    bool dynamic_tess_pending{false};        // debounce timer active
-
     enum tesselation_options_t : int
     {
         tesselation_options_none = 0,
         tesselation_options_force_outline = 1,
     };
 
-    void tesselate_layer(gerber_layer *layer, tesselation_options_t options = tesselation_options_none, double pixels_per_world_unit = 0);
+    void tesselate_layer(gerber_layer *layer, tesselation_options_t options = tesselation_options_none);
 
     std::list<gerber_layer *> loaded_layers;
     std::mutex loaded_mutex;
@@ -306,7 +297,7 @@ struct gerber_explorer : gpu_window
 
     void add_gerber(settings::layer_t const &layer);
 
-    void load_gerber(settings::layer_t const &layer_to_load, gerber::tesselation_quality_t quality, std::stop_token st);
+    void load_gerber(settings::layer_t const &layer_to_load, std::stop_token st);
 
     void destroy_layer(gerber_layer *l);
 

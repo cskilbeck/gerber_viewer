@@ -24,8 +24,8 @@ set(FRAG_SHADERS common layer line line2 arc blit selection)
 
 # Only the shaders that gpu_base.cpp actually loads need an MSL counterpart.
 # (line/arc HLSL shaders are not currently used at runtime.)
-set(VERT_SHADERS_USED solid color layer line2 blit)
-set(FRAG_SHADERS_USED common layer line2 blit selection)
+set(VERT_SHADERS_USED solid color layer line2 blit sdf sdf_outline stencil_arc)
+set(FRAG_SHADERS_USED common layer line2 blit selection sdf sdf_outline stencil_arc)
 
 if(APPLE)
     # ---- MSL source (Metal, macOS only) ----

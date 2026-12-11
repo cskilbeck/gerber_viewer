@@ -38,6 +38,43 @@ namespace gpu
     };
 
     //////////////////////////////////////////////////////////////////////
+    // Stencil circular-arc lens vertex (Phase 3 resolution-independent regions)
+
+    struct vertex_arc_lens
+    {
+        float x, y;
+        float u, v;
+        uint32_t entity_id;
+    };
+    static_assert(sizeof(vertex_arc_lens) == 20);
+
+    //////////////////////////////////////////////////////////////////////
+    // Analytic SDF primitive instance data (Phase 2 resolution-independent primitives)
+
+    enum sdf_prim_type : uint32_t
+    {
+        sdf_circle = 0,        // p0 = center, param0 = radius
+        sdf_capsule = 1,       // p0 = start, p1 = end, param0 = radius
+        sdf_arc_stroke = 2,    // p0 = center, p1 = bisector unit vec, param0 = R, param1 = half_width, param2 = cos(half), param3 = sin(half)
+        sdf_ring = 3,          // p0 = center, param0 = outer_radius, param1 = inner_radius
+    };
+
+    struct sdf_primitive
+    {
+        float p0[2];
+        float p1[2];
+        float param0;
+        float param1;
+        float param2;
+        float param3;
+        uint32_t entity_id;
+        uint32_t type;
+        uint32_t is_clear;
+        uint32_t _pad;
+    };
+    static_assert(sizeof(sdf_primitive) == 48);
+
+    //////////////////////////////////////////////////////////////////////
     // Line instance data (matches gpu::line2_program::line)
 
     struct line_instance
@@ -69,6 +106,7 @@ namespace gpu
         SDL_GPUDevice *gpu{};
         SDL_Window *window{};
         SDL_GPUShaderFormat shader_formats{};
+        SDL_GPUTextureFormat stencil_format{ SDL_GPU_TEXTUREFORMAT_D24_UNORM_S8_UINT };
 
         bool init(SDL_Window *win);
         void shutdown();
@@ -105,6 +143,7 @@ namespace gpu
     {
         SDL_GPUTexture *color_texture{};
         SDL_GPUTexture *resolve_texture{};    // non-MSAA resolve target
+        SDL_GPUTexture *stencil_texture{};    // MSAA-matched depth-stencil target for stencil-then-cover
         uint32_t width{};
         uint32_t height{};
         SDL_GPUSampleCount sample_count{SDL_GPU_SAMPLECOUNT_1};
@@ -130,6 +169,11 @@ namespace gpu
         SDL_GPUGraphicsPipeline *selection_blend{};
         SDL_GPUGraphicsPipeline *line2{};
         SDL_GPUGraphicsPipeline *line2_additive{};
+        SDL_GPUGraphicsPipeline *sdf_fill{};
+        SDL_GPUGraphicsPipeline *sdf_outline{};
+        SDL_GPUGraphicsPipeline *stencil_chord{};
+        SDL_GPUGraphicsPipeline *stencil_arc{};
+        SDL_GPUGraphicsPipeline *stencil_cover{};
 
         // Sampler for MSAA texture reads
         SDL_GPUSampler *nearest_sampler{};

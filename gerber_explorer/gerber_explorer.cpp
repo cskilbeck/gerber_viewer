@@ -1154,12 +1154,11 @@ void gerber_explorer::select_layer(gerber_layer *layer)
 // It's annoying that we retesselate the layer when all we want is
 // to generate the mask...
 
-void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t options, double pixels_per_world_unit)
+void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t options)
 {
     if(layer == nullptr) {
         return;
     }
-    tesselation_quality_t quality = settings.tesselation_quality;
     bool force_outline = (options & tesselation_options_force_outline) != 0;
     bool is_outline = force_outline || layer->is_outline_layer;
 
@@ -1184,15 +1183,11 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
 
     layer_job_guard guard(layer);
 
-    pool.add_job(job_type_tesselate, [this, layer, is_outline, quality, pixels_per_world_unit, saved_select_flags = std::move(saved_select_flags), guard = std::move(guard)](std::stop_token st) {
+    pool.add_job(job_type_tesselate, [this, layer, is_outline, saved_select_flags = std::move(saved_select_flags), guard = std::move(guard)](std::stop_token st) {
         if(st.stop_requested()) {
             return;
         }
 
-        // Atomically claim the idle drawer. If another retesselation job is already
-        // running for this layer (possible in the non-blocking dynamic-tess path),
-        // bail out - the running job will produce a result and another retesselation
-        // will be triggered by the next debounce if needed.
         int d;
         {
             std::lock_guard l(layer_drawer_mutex);
@@ -1208,8 +1203,6 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
         };
 
         gerber_drawer *other_drawer = &layer->drawers[d];
-        other_drawer->pixels_per_world_unit = is_outline ? 0 : pixels_per_world_unit;
-        other_drawer->tesselation_quality = is_outline ? tesselation_quality::high : quality;
         other_drawer->set_gerber(&layer->file);
         if(st.stop_requested()) {
             return;
@@ -1217,8 +1210,6 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
         if(is_outline) {
             other_drawer->create_mask();
         }
-        // transfer entity flags (hovered/selected/active) from main-thread snapshot to new drawer
-        // NOTE: only transfer selection flags - fill/clear come from the new tesselation
         for(auto &e : other_drawer->entities) {
             int id = e.entity_id();
             if(id >= 0 && static_cast<size_t>(id) < saved_select_flags.size()) {
@@ -1234,7 +1225,7 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, tesselation_quality_t quality, std::stop_token st)
+void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::stop_token st)
 {
     if(st.stop_requested()) {
         return;
@@ -1283,9 +1274,8 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, tessel
     using namespace gerber_lib;
     auto layer_type = layer->layer_type();
     bool const is_outline_candidate = is_layer_type(layer_type, layer::type_t::board) || is_layer_type(layer_type, layer::type_t::outline);
-    layer->drawer->tesselation_quality = is_outline_candidate ? tesselation_quality::high : quality;
     layer->drawer->set_gerber(&layer->file);
-    LOG_DEBUG("Tesselated ({}:{}) {}", layer_type_name(layer_type), is_outline_candidate, layer->filename());
+    LOG_DEBUG("Built GPU geometry ({}:{}) {}", layer_type_name(layer_type), is_outline_candidate, layer->filename());
 
     if(st.stop_requested()) {
         return;
@@ -1314,8 +1304,7 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, tessel
 void gerber_explorer::add_gerber(settings::layer_t const &layer)
 {
     settings::layer_t l = layer;
-    tesselation_quality_t quality = settings.tesselation_quality;
-    pool.add_job(job_type_load_gerber, [l, quality, this](std::stop_token st) { load_gerber(l, quality, st); });
+    pool.add_job(job_type_load_gerber, [l, this](std::stop_token st) { load_gerber(l, st); });
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -1625,24 +1614,12 @@ void gerber_explorer::ui()
                 }
                 ImGui::EndMenu();
             }
-            if(ImGui::BeginMenu("Tesselation")) {
-                if(ImGui::Checkbox("Dynamic", &settings.dynamic_tesselation)) {
-                    if(settings.dynamic_tesselation) {
-                        last_tess_ppwu = 0;
-                    }
-                    retesselate = true;
-                }
-                if(ImGui::SliderInt("Quality",
-                                    &settings.tesselation_quality,
-                                    tesselation_quality::low,
-                                    tesselation_quality::high,
-                                    tesselation_quality_name(settings.tesselation_quality))) {
-                    retesselate = true;
-                }
-                int delay_ms = static_cast<int>(settings.tesselation_delay * 1000.0f);
-                if(ImGui::SliderInt("Delay", &delay_ms, 20, 200, "%d ms")) {
-                    settings.tesselation_delay = delay_ms / 1000.0f;
-                }
+            if(ImGui::BeginMenu("STL Export Quality")) {
+                ImGui::SliderInt("Quality",
+                                 &settings.tesselation_quality,
+                                 tesselation_quality::low,
+                                 tesselation_quality::high,
+                                 tesselation_quality_name(settings.tesselation_quality));
                 ImGui::EndMenu();
             }
             if(ImGui::BeginMenu("Outline")) {
@@ -2041,7 +2018,7 @@ void gerber_explorer::set_outline_layer(gerber_layer *new_outline_layer)
     if(new_outline_layer != nullptr) {
         new_outline_layer->is_outline_layer = true;
         // Build the mask safely in the idle drawer and swap on the main thread
-        tesselate_layer(new_outline_layer, tesselation_options_force_outline, 0);
+        tesselate_layer(new_outline_layer, tesselation_options_force_outline);
     }
 }
 
@@ -2197,69 +2174,6 @@ void gerber_explorer::on_render()
     }
 
     vec2d const scale = view_scale();
-
-    // --- explicit retesselation (quality slider changed) ---
-    if(retesselate) {
-        pool.abort_jobs(job_type_tesselate);
-        bool any_busy = false;
-        {
-            std::lock_guard l(layer_drawer_mutex);
-            for(auto *layer : layers) {
-                if(!layer->marked_for_deletion && layer->retesselating) {
-                    any_busy = true;
-                    break;
-                }
-            }
-        }
-        if(!any_busy) {
-            retesselate = false;
-            double ppwu = settings.dynamic_tesselation ? std::min(scale.x, scale.y) : 0;
-            for(auto l : layers) {
-                if(l->marked_for_deletion) continue;
-                auto options = l->is_outline_layer ? tesselation_options_force_outline : tesselation_options_none;
-                tesselate_layer(l, options, ppwu);
-            }
-            last_tess_ppwu = ppwu;
-            dynamic_tess_pending = false;
-        } else {
-            set_active();
-        }
-    }
-
-    // --- dynamic retesselation (zoom-driven) ---
-    if(settings.dynamic_tesselation && !layers.empty()) {
-        double ppwu = std::min(scale.x, scale.y);
-        double ratio = (last_tess_ppwu > 0) ? ppwu / last_tess_ppwu : 0;
-        bool needs_retess = (ratio < 0.8 || ratio > 1.25) || last_tess_ppwu == 0;
-        bool scale_changing = (ppwu != prev_frame_ppwu);
-        prev_frame_ppwu = ppwu;
-
-        if(needs_retess) {
-            if(scale_changing) {
-                // scale is actively changing (scrolling) — keep resetting the debounce timer
-                dynamic_tess_debounce_start = get_time();
-                dynamic_tess_pending = true;
-            } else if(!dynamic_tess_pending) {
-                // scale jumped but is now stable — start the timer
-                dynamic_tess_debounce_start = get_time();
-                dynamic_tess_pending = true;
-            }
-        }
-        if(dynamic_tess_pending) {
-            set_active();    // keep the main loop polling so we don't miss the timer
-            double elapsed = get_time() - dynamic_tess_debounce_start;
-            if(elapsed >= settings.tesselation_delay) {
-                dynamic_tess_pending = false;
-                pool.abort_jobs(job_type_tesselate);
-                // non-blocking: don't wait for old jobs, old drawers remain visible
-                for(auto l : layers) {
-                    if(l->marked_for_deletion || l->is_outline_layer) continue;
-                    tesselate_layer(l, tesselation_options_none, ppwu);
-                }
-                last_tess_ppwu = ppwu;
-            }
-        }
-    }
 
     // get bounding rect/center of all layers (for flip)
     update_board_extent();
