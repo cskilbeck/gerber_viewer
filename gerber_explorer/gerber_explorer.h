@@ -14,6 +14,7 @@
 #include "job_pool.h"
 
 #include "settings.h"
+#include "native_menu.h"
 
 #include <expected>
 
@@ -316,6 +317,7 @@ struct gerber_explorer : gpu_window
     void on_window_size(int w, int h) override;
     void on_window_refresh() override;
     void on_window_focus(int focused) override;
+    void on_system_theme_changed() override;
 
     bool on_init() override;
     void on_render() override;
@@ -335,6 +337,16 @@ struct gerber_explorer : gpu_window
     double idle_timestamp{};
 
     void handle_mouse();
+
+    ui_menu::native_menu menu_bar;
+    bool show_preferences{ false };
+    bool current_dark_mode{ true };
+    bool open_close_all_popup{ false };
+
+    ui_menu::menu_bar_spec build_menu_spec() const;
+    void handle_menu_command(int cmd_id);
+    void apply_theme();
+    void ui_preferences();
 
     void ui();
 

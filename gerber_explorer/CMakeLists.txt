@@ -104,6 +104,10 @@ set(PROJECT_SOURCES
         gerber_explorer.h
         util.h
         util.cpp
+        ui_theme.h
+        ui_theme.cpp
+        native_menu.h
+        native_menu.cpp
         settings.cpp
         settings.h
         job_pool.h
@@ -111,7 +115,11 @@ set(PROJECT_SOURCES
 )
 
 if (WIN32)
-    list(APPEND PROJECT_SOURCES resources.rc)
+    list(APPEND PROJECT_SOURCES resources.rc native_menu_win32.cpp)
+elseif (APPLE)
+    list(APPEND PROJECT_SOURCES native_menu_macos.mm)
+else ()
+    list(APPEND PROJECT_SOURCES native_menu_linux.cpp)
 endif ()
 
 add_executable(${PROJECT} ${PROJECT_SOURCES})
@@ -283,10 +291,10 @@ target_include_directories(${PROJECT} PRIVATE ${CMRC_INCLUDE_DIR})
 target_link_libraries(${PROJECT} PRIVATE gerber_lib third_party my_assets project_options)
 
 if(APPLE)
-    target_link_libraries(${PROJECT} PRIVATE my_shaders_msl)
+    target_link_libraries(${PROJECT} PRIVATE my_shaders_msl "-framework Cocoa")
     target_compile_definitions(${PROJECT} PRIVATE HAS_MSL_SHADERS=1)
 elseif(WIN32)
-    target_link_libraries(${PROJECT} PRIVATE my_shaders_dxil)
+    target_link_libraries(${PROJECT} PRIVATE my_shaders_dxil dwmapi)
     target_compile_definitions(${PROJECT} PRIVATE HAS_DXIL_SHADERS=1)
 else()
     # Linux: Vulkan with SPIR-V

@@ -15,6 +15,7 @@
 
 #include "gerber_log.h"
 #include "util.h"
+#include "ui_theme.h"
 #include "gpu_window.h"
 
 LOG_CONTEXT("gpu_window", info);
@@ -197,14 +198,18 @@ void gpu_window::init()
     size_t roboto_font_data_size = roboto_font_file.size();
     size_t matsym_font_data_size = matsym_font_file.size();
 
-    float fontSize = 18.0f;
+    float fontSize = 15.5f;
     ImFontConfig font_cfg{};
     font_cfg.FontDataOwnedByAtlas = false;
+    font_cfg.OversampleH = 2;
+    font_cfg.OversampleV = 2;
     io.Fonts->AddFontFromMemoryTTF(const_cast<void *>(roboto_font_data_ptr), static_cast<int>(roboto_font_data_size), fontSize, &font_cfg);
 
-    float iconSize = fontSize * 1.3f;
+    float iconSize = fontSize * 1.2f;
     font_cfg.MergeMode = true;
     font_cfg.PixelSnapH = true;
+    font_cfg.OversampleH = 1;
+    font_cfg.OversampleV = 1;
     font_cfg.GlyphMinAdvanceX = iconSize;
     font_cfg.GlyphOffset.y = (iconSize - fontSize) * 0.5f + 1.0f;
 
@@ -213,7 +218,7 @@ void gpu_window::init()
     imgui_ini_filename = utf8_from_path(config_path("gerber_explorer", "imgui.ini"));
     io.IniFilename = imgui_ini_filename.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    ImGui::StyleColorsDark();
+    ui_theme::apply_imgui_theme(ui_theme::resolve_is_dark(settings::theme_system));
 
     // ImGui platform + renderer backends initialized in on_init() after GPU device is created
 
@@ -413,6 +418,10 @@ bool gpu_window::update()
             if(path) {
                 on_drop(1, &path);
             }
+        } break;
+
+        case SDL_EVENT_SYSTEM_THEME_CHANGED: {
+            on_system_theme_changed();
         } break;
         }
     }

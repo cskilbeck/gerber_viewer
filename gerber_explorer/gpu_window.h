@@ -68,6 +68,10 @@ struct gpu_window
         window_focused = focused != 0;
     }
 
+    virtual void on_system_theme_changed()
+    {
+    }
+
     virtual std::string window_name() const
     {
         return "sdl";
@@ -135,6 +139,7 @@ namespace sdl_compat
     constexpr int KEY_O = SDLK_O;
     constexpr int KEY_S = SDLK_S;
     constexpr int KEY_L = SDLK_L;
+    constexpr int KEY_COMMA = SDLK_COMMA;
     constexpr int KEY_LEFT_ALT = SDLK_LALT;
     constexpr int KEY_RIGHT_ALT = SDLK_RALT;
 }

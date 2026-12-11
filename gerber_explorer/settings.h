@@ -15,6 +15,13 @@ namespace settings
         units_inch = 1
     };
 
+    enum theme_t
+    {
+        theme_system = 0,
+        theme_dark = 1,
+        theme_light = 2
+    };
+
     struct color_t
     {
         float r{ 0 };
@@ -65,6 +72,7 @@ namespace settings
     X(bool, view_toolbar, true)                \
     X(int, board_view, 0)                      \
     X(int, units, settings::units_mm)          \
+    X(int, theme, settings::theme_system)      \
     X(std::vector<settings::layer_t>, files, {})
 
 struct settings_t
