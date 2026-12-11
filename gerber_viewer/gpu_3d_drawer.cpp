@@ -2,7 +2,7 @@
 
 #include "gpu_3d_drawer.h"
 
-#include "gerber_explorer.h"
+#include "gerber_viewer.h"
 #include "gerber_lib.h"
 #include "gerber_net.h"
 #include "gerber_math.h"
@@ -797,7 +797,7 @@ namespace gerber_3d
         }
 
         char header[80] = {};
-        snprintf(header, sizeof(header), "gerber_explorer STL export");
+        snprintf(header, sizeof(header), "gerber_viewer STL export");
         f.write(header, 80);
 
         uint32_t num_triangles = static_cast<uint32_t>(total_triangles);

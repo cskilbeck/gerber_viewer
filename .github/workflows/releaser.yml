@@ -12,15 +12,15 @@ jobs:
           - os: windows-latest
             artifact_name: windows
             static_runtime: "ON"
-            binary_path: build/gerber_explorer/Release/gerber_explorer.exe
+            binary_path: build/gerber_viewer/Release/gerber_viewer.exe
           - os: macos-latest
             artifact_name: macos
             static_runtime: "OFF"
-            binary_path: build/gerber_explorer/gerber_explorer.app
+            binary_path: build/gerber_viewer/gerber_viewer.app
           - os: ubuntu-latest
             artifact_name: ubuntu
             static_runtime: "ON"
-            binary_path: build/gerber_explorer/gerber_explorer
+            binary_path: build/gerber_viewer/gerber_viewer
 
     runs-on: ${{ matrix.os }}
 
@@ -71,11 +71,11 @@ jobs:
 
       - name: Strip Binaries (Ubuntu)
         if: matrix.os == 'ubuntu-latest'
-        run: strip staging/gerber_explorer
+        run: strip staging/gerber_viewer
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gerber_explorer-${{ matrix.artifact_name }}
+          name: gerber_viewer-${{ matrix.artifact_name }}
           path: staging/
           if-no-files-found: error

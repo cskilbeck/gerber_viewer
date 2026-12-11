@@ -70,7 +70,7 @@
 #include <fcntl.h>
 #endif
 
-#include "gerber_explorer.h"
+#include "gerber_viewer.h"
 #include "settings.h"
 
 LOG_CONTEXT("main", info);
@@ -121,7 +121,7 @@ int main(int, char **)
     gerber_lib::log_set_emitter_function(puts);
 #endif
 
-    gerber_explorer window;
+    gerber_viewer window;
     window.init();
 
     while(window.update()) {}

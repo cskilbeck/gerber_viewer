@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-    Builds (and optionally tests or runs) Gerber Explorer on Windows.
+    Builds (and optionally tests or runs) Gerber Viewer on Windows.
 
 .EXAMPLE
     .\build.ps1
@@ -8,7 +8,7 @@
 
 .EXAMPLE
     .\build.ps1 -Config Debug -Toolchain msvc -Run
-    Builds Debug with MSVC and launches gerber_explorer.exe.
+    Builds Debug with MSVC and launches gerber_viewer.exe.
 
 .EXAMPLE
     .\build.ps1 -Config Release -Toolchain clang -Test
@@ -26,7 +26,7 @@ param(
     [ValidateSet("msvc", "clang", "gcc")]
     [string]$Toolchain = "msvc",
 
-    [string[]]$Targets = @("gerber_explorer"),
+    [string[]]$Targets = @("gerber_viewer"),
 
     [switch]$Test,
     [switch]$Run,
@@ -130,7 +130,7 @@ try {
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     }
 
-    $exePath = Join-Path $BuildDir "gerber_explorer\gerber_explorer.exe"
+    $exePath = Join-Path $BuildDir "gerber_viewer\gerber_viewer.exe"
     Write-Host "Built: $exePath" -ForegroundColor Green
 
     if ($Run) {

@@ -80,7 +80,7 @@ endif()
 ######################################################################
 # MAIN
 
-set(PROJECT gerber_explorer)
+set(PROJECT gerber_viewer)
 
 set(PROJECT_SOURCES
         main.cpp
@@ -100,8 +100,8 @@ set(PROJECT_SOURCES
         gpu_drawer.h
         gpu_drawer.cpp
         gpu_render.cpp
-        gerber_explorer.cpp
-        gerber_explorer.h
+        gerber_viewer.cpp
+        gerber_viewer.h
         util.h
         util.cpp
         ui_theme.h
@@ -157,8 +157,8 @@ if (APPLE AND (CMAKE_BUILD_TYPE STREQUAL "Release" OR CMAKE_BUILD_TYPE STREQUAL 
     set_target_properties(${PROJECT} PROPERTIES
         MACOSX_BUNDLE TRUE
         MACOSX_BUNDLE_ICON_FILE "application.icns"
-        MACOSX_BUNDLE_GUI_IDENTIFIER "com.chs.gerber-explorer"
-        MACOSX_BUNDLE_BUNDLE_NAME "Gerber Explorer"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "com.chs.gerber-viewer"
+        MACOSX_BUNDLE_BUNDLE_NAME "Gerber Viewer"
         MACOSX_BUNDLE_SHORT_VERSION_STRING "${PROJECT_VERSION}"
         MACOSX_BUNDLE_BUNDLE_VERSION "${CMAKE_PROJECT_VERSION_MAJOR}"
         MACOSX_BUNDLE_COPYRIGHT "Copyright © 2026 Charlie Skilbeck. All rights reserved."

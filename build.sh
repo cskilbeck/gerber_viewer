@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 #
-# Builds (and optionally tests or runs) Gerber Explorer on macOS.
+# Builds (and optionally tests or runs) Gerber Viewer on macOS.
 #
 # Examples:
 #   ./build.sh
 #       Builds Release (auto-selects Homebrew LLVM if installed, else Apple Clang).
 #   ./build.sh -c Debug -r
-#       Builds Debug and launches gerber_explorer.
+#       Builds Debug and launches gerber_viewer.
 #   ./build.sh -c Release -t apple --test
 #       Builds Release with Apple Clang and runs CTest.
 #   ./build.sh -c Release -t llvm --test --run
@@ -35,9 +35,9 @@ Usage: ./build.sh [options] [-- <run-args...>]
 Options:
   -c, --config <cfg>      Build configuration: Debug, Release, RelWithDebInfo (default: Release)
   -t, --toolchain <tc>    Toolchain: auto, apple, llvm (default: auto)
-      --target <name>     CMake target to build (repeatable; default: gerber_explorer)
+      --target <name>     CMake target to build (repeatable; default: gerber_viewer)
       --test              Also build gerber_lib_tests and run CTest
-  -r, --run               Launch gerber_explorer after building
+  -r, --run               Launch gerber_viewer after building
       --asan              Configure with -DENABLE_ASAN=ON
       --tsan              Configure with -DENABLE_TSAN=ON
       --clean             Remove the build directory before configuring
@@ -116,7 +116,7 @@ case "$TOOLCHAIN" in
 esac
 
 if [[ ${#TARGETS[@]} -eq 0 ]]; then
-    TARGETS=("gerber_explorer")
+    TARGETS=("gerber_viewer")
 fi
 
 if [[ $RUN_TESTS -eq 1 ]]; then
@@ -225,12 +225,12 @@ if [[ $RUN_TESTS -eq 1 ]]; then
 fi
 
 # Release / RelWithDebInfo build a .app bundle on macOS; Debug builds a plain binary
-BUNDLE_PATH="${BUILD_DIR}/gerber_explorer/gerber_explorer.app"
+BUNDLE_PATH="${BUILD_DIR}/gerber_viewer/gerber_viewer.app"
 if [[ -d "$BUNDLE_PATH" ]]; then
-    EXE_PATH="${BUNDLE_PATH}/Contents/MacOS/gerber_explorer"
+    EXE_PATH="${BUNDLE_PATH}/Contents/MacOS/gerber_viewer"
     echo "Built: ${BUNDLE_PATH}"
 else
-    EXE_PATH="${BUILD_DIR}/gerber_explorer/gerber_explorer"
+    EXE_PATH="${BUILD_DIR}/gerber_viewer/gerber_viewer"
     echo "Built: ${EXE_PATH}"
 fi
 

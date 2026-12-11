@@ -109,7 +109,7 @@ struct gpu_window
 };
 
 // SDL uses different key/button/action constants.
-// Define compatibility constants so gerber_explorer.cpp can use them.
+// Define compatibility constants so gerber_viewer.cpp can use them.
 namespace sdl_compat
 {
     // Actions (SDL uses events, not action codes, but we map to these)

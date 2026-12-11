@@ -129,7 +129,7 @@ def main():
     parser.add_argument("--weight", type=int, default=400, help="Weight axis (100-700)")
     parser.add_argument("--grade", type=int, default=0, help="Grade axis (-25 to 200)")
     parser.add_argument("--opsz", type=int, default=24, help="Optical size axis (20-48)")
-    parser.add_argument("--output-dir", default=None, help="Output directory (default: ../../gerber_explorer/assets)")
+    parser.add_argument("--output-dir", default=None, help="Output directory (default: ../../gerber_viewer/assets)")
     args = parser.parse_args()
 
     script_dir = os.path.dirname(os.path.abspath(__file__))
@@ -137,7 +137,7 @@ def main():
     if args.output_dir:
         assets_dir = args.output_dir
     else:
-        assets_dir = os.path.normpath(os.path.join(script_dir, "../../gerber_explorer/assets"))
+        assets_dir = os.path.normpath(os.path.join(script_dir, "../../gerber_viewer/assets"))
 
     os.makedirs(assets_dir, exist_ok=True)
 

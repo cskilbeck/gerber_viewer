@@ -69,7 +69,7 @@ struct gerber_layer
 
     std::atomic<int> job_count{0};
     bool marked_for_deletion{false};
-    bool retesselating{false};    // protected by gerber_explorer::layer_drawer_mutex
+    bool retesselating{false};    // protected by gerber_viewer::layer_drawer_mutex
 
     int index{ 0 };
     bool visible{ true };
@@ -121,7 +121,7 @@ struct gerber_layer
 };
 
 
-struct gerber_explorer : gpu_window
+struct gerber_viewer : gpu_window
 {
     using rect = gerber_lib::rect;
     using vec2d = gerber_lib::vec2d;

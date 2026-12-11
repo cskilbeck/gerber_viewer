@@ -18,7 +18,7 @@
 
 //////////////////////////////////////////////////////////////////////
 
-char const *app_name{ "gerber_explorer" };
+char const *app_name{ "gerber_viewer" };
 char const *app_friendly_name{ "Gerber Viewer" };
 char const *settings_filename{ "settings.json" };
 

@@ -14,7 +14,7 @@
 
 #include <nfd.h>
 
-#include "gerber_explorer.h"
+#include "gerber_viewer.h"
 #include "gerber_util.h"
 
 #include "gerber_aperture.h"
@@ -29,7 +29,7 @@
 
 using namespace sdl_compat;
 
-LOG_CONTEXT("gerber_explorer", info);
+LOG_CONTEXT("gerber_viewer", info);
 
 namespace
 {
@@ -263,12 +263,12 @@ namespace
 // If zoom_anim or any jobs in the pool, or user interacting, it's not idle
 // But also... suppress idleness for a short while
 
-void gerber_explorer::set_active()
+void gerber_viewer::set_active()
 {
     idle_timestamp = get_time();
 }
 
-bool gerber_explorer::is_idle()
+bool gerber_viewer::is_idle()
 {
     // poll events for this much time after last call to set_active()
     double constexpr idle_timer = 0.1f;
@@ -277,21 +277,21 @@ bool gerber_explorer::is_idle()
 
 //////////////////////////////////////////////////////////////////////
 
-std::string gerber_explorer::window_name() const
+std::string gerber_viewer::window_name() const
 {
     return app_friendly_name;
 }
 
 //////////////////////////////////////////////////////////////////////
 
-vec2d gerber_explorer::world_pos_from_viewport_pos(vec2d const &p) const
+vec2d gerber_viewer::world_pos_from_viewport_pos(vec2d const &p) const
 {
     return vec2d{ p.x, p.y }.divide(view_scale()).add(view_rect.min_pos);
 }
 
 //////////////////////////////////////////////////////////////////////
 
-rect gerber_explorer::world_rect_from_viewport_rect(rect const &r) const
+rect gerber_viewer::world_rect_from_viewport_rect(rect const &r) const
 {
     vec2d min = world_pos_from_viewport_pos(r.min_pos);
     vec2d max = world_pos_from_viewport_pos(r.max_pos);
@@ -300,14 +300,14 @@ rect gerber_explorer::world_rect_from_viewport_rect(rect const &r) const
 
 //////////////////////////////////////////////////////////////////////
 
-vec2d gerber_explorer::viewport_pos_from_world_pos(vec2d const &p) const
+vec2d gerber_viewer::viewport_pos_from_world_pos(vec2d const &p) const
 {
     return p.subtract(view_rect.min_pos).multiply(view_scale());
 }
 
 //////////////////////////////////////////////////////////////////////
 
-vec2d gerber_explorer::viewport_pos_from_board_pos(vec2d const &p) const
+vec2d gerber_viewer::viewport_pos_from_board_pos(vec2d const &p) const
 {
     vec2d b = board_pos_from_world_pos(p);
     return b.subtract(view_rect.min_pos).multiply(view_scale());
@@ -315,7 +315,7 @@ vec2d gerber_explorer::viewport_pos_from_board_pos(vec2d const &p) const
 
 //////////////////////////////////////////////////////////////////////
 
-rect gerber_explorer::viewport_rect_from_world_rect(rect const &r) const
+rect gerber_viewer::viewport_rect_from_world_rect(rect const &r) const
 {
     vec2d min = viewport_pos_from_world_pos(r.min_pos);
     vec2d max = viewport_pos_from_world_pos(r.max_pos);
@@ -324,7 +324,7 @@ rect gerber_explorer::viewport_rect_from_world_rect(rect const &r) const
 
 //////////////////////////////////////////////////////////////////////
 
-rect gerber_explorer::viewport_rect_from_board_rect(rect const &r) const
+rect gerber_viewer::viewport_rect_from_board_rect(rect const &r) const
 {
     vec2d min = viewport_pos_from_board_pos(r.min_pos);
     vec2d max = viewport_pos_from_board_pos(r.max_pos);
@@ -333,7 +333,7 @@ rect gerber_explorer::viewport_rect_from_board_rect(rect const &r) const
 
 //////////////////////////////////////////////////////////////////////
 
-vec2d gerber_explorer::board_pos_from_viewport_pos(vec2d const &p) const
+vec2d gerber_viewer::board_pos_from_viewport_pos(vec2d const &p) const
 {
     vec2d pos = world_pos_from_viewport_pos(p);
     return pos.subtract(board_center).multiply(flip_xy).add(board_center);
@@ -341,7 +341,7 @@ vec2d gerber_explorer::board_pos_from_viewport_pos(vec2d const &p) const
 
 //////////////////////////////////////////////////////////////////////
 
-rect gerber_explorer::board_rect_from_viewport_rect(rect const &r) const
+rect gerber_viewer::board_rect_from_viewport_rect(rect const &r) const
 {
     vec2d min = world_pos_from_viewport_pos(r.min_pos);
     vec2d max = world_pos_from_viewport_pos(r.max_pos);
@@ -352,14 +352,14 @@ rect gerber_explorer::board_rect_from_viewport_rect(rect const &r) const
 
 //////////////////////////////////////////////////////////////////////
 
-vec2d gerber_explorer::board_pos_from_world_pos(vec2d const &p) const
+vec2d gerber_viewer::board_pos_from_world_pos(vec2d const &p) const
 {
     return p.subtract(board_center).multiply(flip_xy).add(board_center);
 }
 
 //////////////////////////////////////////////////////////////////////
 
-rect gerber_explorer::board_rect_from_world_rect(rect const &r) const
+rect gerber_viewer::board_rect_from_world_rect(rect const &r) const
 {
     vec2d min = board_pos_from_world_pos(r.min_pos);
     vec2d max = board_pos_from_world_pos(r.max_pos);
@@ -368,7 +368,7 @@ rect gerber_explorer::board_rect_from_world_rect(rect const &r) const
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::fit_to_viewport()
+void gerber_viewer::fit_to_viewport()
 {
     if(active_entity != nullptr) {
         zoom_to_rect(board_rect_from_world_rect(active_entity->bounds));
@@ -395,7 +395,7 @@ void gerber_explorer::fit_to_viewport()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::zoom_to_rect(rect const &zoom_rect, double border_ratio)
+void gerber_viewer::zoom_to_rect(rect const &zoom_rect, double border_ratio)
 {
     if(viewport_width == 0 || viewport_height == 0) {
         return;
@@ -412,7 +412,7 @@ void gerber_explorer::zoom_to_rect(rect const &zoom_rect, double border_ratio)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::zoom_at_point(vec2d const &zoom_pos, double zoom_scale)
+void gerber_viewer::zoom_at_point(vec2d const &zoom_pos, double zoom_scale)
 {
     if(view_rect.width() <= 0.0 || view_rect.height() <= 0.0) {
         return;
@@ -446,7 +446,7 @@ void gerber_explorer::zoom_at_point(vec2d const &zoom_pos, double zoom_scale)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::update_view_rect()
+void gerber_viewer::update_view_rect()
 {
     if(zoom_anim) {
 
@@ -481,7 +481,7 @@ void gerber_explorer::update_view_rect()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_drop(int count, const char **paths)
+void gerber_viewer::on_drop(int count, const char **paths)
 {
     for(int i = 0; i < count; ++i) {
         add_gerber(settings::layer_t{ paths[i], "#ff00ff00", true, false, -1 });
@@ -490,7 +490,7 @@ void gerber_explorer::on_drop(int count, const char **paths)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::next_view()
+void gerber_viewer::next_view()
 {
     settings.board_view += 1;
     if(settings.board_view >= board_view_num_views) {
@@ -500,7 +500,7 @@ void gerber_explorer::next_view()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_key(int key, int scancode, int action, int mods)
+void gerber_viewer::on_key(int key, int scancode, int action, int mods)
 {
     set_active();
     if(action == ACTION_PRESS) {
@@ -586,7 +586,7 @@ void gerber_explorer::on_key(int key, int scancode, int action, int mods)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_scroll(double xoffset, double yoffset)
+void gerber_viewer::on_scroll(double xoffset, double yoffset)
 {
     set_active();
     double scale_factor = (yoffset > 0) ? 0.9 : 1.1;
@@ -595,7 +595,7 @@ void gerber_explorer::on_scroll(double xoffset, double yoffset)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_mouse_button(int button, int action, int mods)
+void gerber_viewer::on_mouse_button(int button, int action, int mods)
 {
     set_active();
 
@@ -667,7 +667,7 @@ void gerber_explorer::on_mouse_button(int button, int action, int mods)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_mouse_move(double xpos, double ypos)
+void gerber_viewer::on_mouse_move(double xpos, double ypos)
 {
     // Wrap cursor to opposite edge when panning for infinite pan
     if(mouse_mode == mouse_drag_pan) {
@@ -707,7 +707,7 @@ void gerber_explorer::on_mouse_move(double xpos, double ypos)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::handle_mouse()
+void gerber_viewer::handle_mouse()
 {
     if(!prev_mouse_pos.equal(mouse_pos)) {
 
@@ -787,7 +787,7 @@ void gerber_explorer::handle_mouse()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::destroy_layer(gerber_layer *l)
+void gerber_viewer::destroy_layer(gerber_layer *l)
 {
     if(l != nullptr) {
         if(gpu_dev.gpu != nullptr) {
@@ -799,7 +799,7 @@ void gerber_explorer::destroy_layer(gerber_layer *l)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_closed()
+void gerber_viewer::on_closed()
 {
     if(init_complete) {
         bool should_save_files = pool.get_active_job_count(job_type_load_gerber) == 0;
@@ -843,7 +843,7 @@ void gerber_explorer::on_closed()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::load_settings(std::filesystem::path const &path)
+void gerber_viewer::load_settings(std::filesystem::path const &path)
 {
     if(settings.load(path)) {
         LOG_DEBUG("Settings loaded...");
@@ -866,7 +866,7 @@ void gerber_explorer::load_settings(std::filesystem::path const &path)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_window_size(int w, int h)
+void gerber_viewer::on_window_size(int w, int h)
 {
     gpu_window::on_window_size(w, h);
     window_width = w;
@@ -875,7 +875,7 @@ void gerber_explorer::on_window_size(int w, int h)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_window_refresh()
+void gerber_viewer::on_window_refresh()
 {
     gpu_window::on_window_refresh();
     if(frames == 0) {
@@ -889,7 +889,7 @@ void gerber_explorer::on_window_refresh()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_window_focus(int focused)
+void gerber_viewer::on_window_focus(int focused)
 {
     gpu_window::on_window_focus(focused);
     if(focused == 0) {
@@ -902,7 +902,7 @@ void gerber_explorer::on_window_focus(int focused)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::close_all_layers()
+void gerber_viewer::close_all_layers()
 {
     LOG_INFO("CLOSE ALL");
     set_active_entity(nullptr);
@@ -919,7 +919,7 @@ void gerber_explorer::close_all_layers()
 
 //////////////////////////////////////////////////////////////////////
 
-gerber_layer *gerber_explorer::get_outline_layer() const
+gerber_layer *gerber_viewer::get_outline_layer() const
 {
     for(auto *l : layers) {
         if(l->is_outline_layer) {
@@ -931,7 +931,7 @@ gerber_layer *gerber_explorer::get_outline_layer() const
 
 //////////////////////////////////////////////////////////////////////
 
-bool gerber_explorer::layer_is_visible(gerber_layer const *layer) const
+bool gerber_viewer::layer_is_visible(gerber_layer const *layer) const
 {
     if(layer->marked_for_deletion) {
         return false;
@@ -953,7 +953,7 @@ bool gerber_explorer::layer_is_visible(gerber_layer const *layer) const
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::save_settings(std::filesystem::path const &path, bool save_files)
+void gerber_viewer::save_settings(std::filesystem::path const &path, bool save_files)
 {
     LOG_INFO("save settings");
     window_state = get_window_state();
@@ -981,7 +981,7 @@ void gerber_explorer::save_settings(std::filesystem::path const &path, bool save
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::set_mouse_mode(mouse_drag_action action)
+void gerber_viewer::set_mouse_mode(mouse_drag_action action)
 {
     switch(action) {
 
@@ -1052,7 +1052,7 @@ void gerber_explorer::set_mouse_mode(mouse_drag_action action)
 
 //////////////////////////////////////////////////////////////////////
 
-bool gerber_explorer::on_init()
+bool gerber_viewer::on_init()
 {
 
 #ifdef WIN32
@@ -1131,7 +1131,7 @@ bool gerber_explorer::on_init()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::file_open()
+void gerber_viewer::file_open()
 {
     const nfdpathset_t *paths;
     nfdopendialogu8args_t args{};
@@ -1164,7 +1164,7 @@ void gerber_explorer::file_open()
 
 //////////////////////////////////////////////////////////////////////
 
-std::expected<std::filesystem::path, std::error_code> gerber_explorer::save_file_dialog(char const *filename)
+std::expected<std::filesystem::path, std::error_code> gerber_viewer::save_file_dialog(char const *filename)
 {
     nfdu8char_t *path{ nullptr };
     nfdresult_t result = NFD_SaveDialogU8(&path, nullptr, 0, nullptr, filename);
@@ -1186,7 +1186,7 @@ std::expected<std::filesystem::path, std::error_code> gerber_explorer::save_file
 
 //////////////////////////////////////////////////////////////////////
 
-std::expected<std::filesystem::path, std::error_code> gerber_explorer::load_file_dialog()
+std::expected<std::filesystem::path, std::error_code> gerber_viewer::load_file_dialog()
 {
     nfdu8char_t *path{ nullptr };
     nfdresult_t result = NFD_OpenDialogU8(&path, nullptr, 0, nullptr);
@@ -1208,7 +1208,7 @@ std::expected<std::filesystem::path, std::error_code> gerber_explorer::load_file
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::select_layer(gerber_layer *layer)
+void gerber_viewer::select_layer(gerber_layer *layer)
 {
     if(selected_layer != nullptr) {
         selected_layer->drawer->clear_entity_flags(entity_flags_t::all_select);
@@ -1226,7 +1226,7 @@ void gerber_explorer::select_layer(gerber_layer *layer)
 // It's annoying that we retesselate the layer when all we want is
 // to generate the mask...
 
-void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t options)
+void gerber_viewer::tesselate_layer(gerber_layer *layer, tesselation_options_t options)
 {
     if(layer == nullptr) {
         return;
@@ -1297,7 +1297,7 @@ void gerber_explorer::tesselate_layer(gerber_layer *layer, tesselation_options_t
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::stop_token st)
+void gerber_viewer::load_gerber(settings::layer_t const &layer_to_load, std::stop_token st)
 {
     if(st.stop_requested()) {
         return;
@@ -1373,7 +1373,7 @@ void gerber_explorer::load_gerber(settings::layer_t const &layer_to_load, std::s
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::add_gerber(settings::layer_t const &layer)
+void gerber_viewer::add_gerber(settings::layer_t const &layer)
 {
     settings::layer_t l = layer;
     pool.add_job(job_type_load_gerber, [l, this](std::stop_token st) { load_gerber(l, st); });
@@ -1381,7 +1381,7 @@ void gerber_explorer::add_gerber(settings::layer_t const &layer)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::set_active_entity(tesselator_entity *entity)
+void gerber_viewer::set_active_entity(tesselator_entity *entity)
 {
     if(active_entity != nullptr) {
         active_entity->flags &= ~entity_flags_t::active;
@@ -1513,7 +1513,7 @@ void gerber_explorer::set_active_entity(tesselator_entity *entity)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l, rect board_ext)
+void gerber_viewer::export_stl(std::filesystem::path filepath, gerber_layer *l, rect board_ext)
 {
     gerber_layer *outline_layer{ nullptr };
     if(l->invert) {
@@ -1577,7 +1577,7 @@ void gerber_explorer::export_stl(std::filesystem::path filepath, gerber_layer *l
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_system_theme_changed()
+void gerber_viewer::on_system_theme_changed()
 {
     if(settings.theme == settings::theme_system) {
         apply_theme();
@@ -1587,7 +1587,7 @@ void gerber_explorer::on_system_theme_changed()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::apply_theme()
+void gerber_viewer::apply_theme()
 {
     current_dark_mode = ui_theme::resolve_is_dark(settings.theme);
     ui_theme::apply_imgui_theme(current_dark_mode);
@@ -1596,7 +1596,7 @@ void gerber_explorer::apply_theme()
 
 //////////////////////////////////////////////////////////////////////
 
-ui_menu::menu_bar_spec gerber_explorer::build_menu_spec() const
+ui_menu::menu_bar_spec gerber_viewer::build_menu_spec() const
 {
     using ui_menu::item;
     ui_menu::menu_bar_spec spec{};
@@ -1661,7 +1661,7 @@ ui_menu::menu_bar_spec gerber_explorer::build_menu_spec() const
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::handle_menu_command(int cmd_id)
+void gerber_viewer::handle_menu_command(int cmd_id)
 {
     set_active();
     switch(cmd_id) {
@@ -1771,7 +1771,7 @@ void gerber_explorer::handle_menu_command(int cmd_id)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::ui_preferences()
+void gerber_viewer::ui_preferences()
 {
     if(!show_preferences) {
         return;
@@ -1909,7 +1909,7 @@ void gerber_explorer::ui_preferences()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::ui()
+void gerber_viewer::ui()
 {
     auto is_active = [] {
         ImGuiIO &io = ImGui::GetIO();
@@ -2367,7 +2367,7 @@ void gerber_explorer::ui()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::update_board_extent()
+void gerber_viewer::update_board_extent()
 {
     board_extent = view_rect;
     visible_board_extent = view_rect;
@@ -2404,7 +2404,7 @@ void gerber_explorer::update_board_extent()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::set_outline_layer(gerber_layer *new_outline_layer)
+void gerber_viewer::set_outline_layer(gerber_layer *new_outline_layer)
 {
     for(auto *l : layers) {
         if(l->is_outline_layer && l != new_outline_layer) {
@@ -2426,7 +2426,7 @@ void gerber_explorer::set_outline_layer(gerber_layer *new_outline_layer)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_render()
+void gerber_viewer::on_render()
 {
     // Dispatch any queued native OS menu commands
     int menu_cmd = 0;

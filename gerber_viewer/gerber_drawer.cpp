@@ -9,7 +9,7 @@
 
 #include "gerber_lib.h"
 #include "gerber_drawer.h"
-#include "gerber_explorer.h"
+#include "gerber_viewer.h"
 #include "gerber_net.h"
 
 LOG_CONTEXT("gerber_drawer", info);

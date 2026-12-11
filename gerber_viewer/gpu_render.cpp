@@ -1,9 +1,9 @@
 //////////////////////////////////////////////////////////////////////
-// SDL_GPU rendering path for gerber_explorer
+// SDL_GPU rendering path for gerber_viewer
 // This file contains the gpu_render() function and helpers.
-// It parallels the GL rendering in on_render() (gerber_explorer.cpp).
+// It parallels the GL rendering in on_render() (gerber_viewer.cpp).
 
-#include "gerber_explorer.h"
+#include "gerber_viewer.h"
 #include "gerber_net.h"
 #include "gpu_matrix.h"
 #include "imgui.h"
@@ -26,7 +26,7 @@ static SDL_GPUSampleCount msaa_int_to_enum(int n)
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::gpu_render()
+void gerber_viewer::gpu_render()
 {
     gpu_cmd = SDL_AcquireGPUCommandBuffer(gpu_dev.gpu);
     if(!gpu_cmd) {
@@ -246,7 +246,7 @@ void gerber_explorer::gpu_render()
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &layer, gerber_layer *outline_layer)
+void gerber_viewer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &layer, gerber_layer *outline_layer)
 {
     auto &res = layer.gpu_resources;
     auto &rt = gpu_render_target;
@@ -527,7 +527,7 @@ void gerber_explorer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *swapchain_texture)
+void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *swapchain_texture)
 {
     auto &res = selected_layer->gpu_resources;
     auto &rt = gpu_render_target;
@@ -866,7 +866,7 @@ void gerber_explorer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTex
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *swapchain_texture)
+void gerber_viewer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTexture *swapchain_texture)
 {
     // Build overlay drawlist (same as GL path)
     gpu_overlay.reset();
@@ -999,7 +999,7 @@ void gerber_explorer::gpu_render_overlay(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
 
 //////////////////////////////////////////////////////////////////////
 
-void gerber_explorer::on_gpu_imgui()
+void gerber_viewer::on_gpu_imgui()
 {
     if(!gpu_cmd) {
         // gpu_render() failed to acquire — nothing to do

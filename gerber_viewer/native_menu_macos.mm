@@ -196,7 +196,7 @@ namespace ui_menu
                 NSMenu *main_menu = [[NSMenu alloc] init];
 
                 // 1. Standard macOS Application menu
-                NSString *app_title = [NSString stringWithUTF8String:current_spec.app_name.empty() ? "Gerber Explorer" : current_spec.app_name.c_str()];
+                NSString *app_title = [NSString stringWithUTF8String:current_spec.app_name.empty() ? "Gerber Viewer" : current_spec.app_name.c_str()];
                 NSMenuItem *app_menu_item = [[NSMenuItem alloc] init];
                 NSMenu *app_menu = [[NSMenu alloc] initWithTitle:app_title];
                 [app_menu setAutoenablesItems:NO];

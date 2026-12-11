@@ -115,6 +115,7 @@ FetchContent_Declare(
 )
 
 FetchContent_MakeAvailable(nfd)
+target_silence_warnings(nfd)
 
 ######################################################################
 # JSON

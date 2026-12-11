@@ -1,4 +1,4 @@
-# Gerber Explorer
+# Gerber Viewer
 
 Based on GerbV originally. This is a work in progress.
 
@@ -31,8 +31,8 @@ One way to do this is open a Command Prompt and enter this (assuming your Visual
 
 ```
 > cd <your dev folder>
-> git clone https://github.com/cskilbeck/gerber_explorer
-> cd gerber_explorer
+> git clone https://github.com/cskilbeck/gerber_viewer
+> cd gerber_viewer
 ```
 
 #### Build it
@@ -42,7 +42,7 @@ One way to do this is open a Command Prompt and enter this (assuming your Visual
 > cmake --build build
 ```
 
-The executable should be in `build/gerber_explorer/gerber_explorer.exe`
+The executable should be in `build/gerber_viewer/gerber_viewer.exe`
 
 #### Alternatively, if you want to use Visual Studio
 
@@ -78,13 +78,13 @@ Then, to build it:
 
 ```
 $ cd <your dev folder>
-$ git clone https://github.com/cskilbeck/gerber_explorer
-$ cd gerber_explorer
+$ git clone https://github.com/cskilbeck/gerber_viewer
+$ cd gerber_viewer
 $ cmake -G Ninja -B build
 $ cmake --build build
 ```
 
-The result should be in `build/gerber_explorer`
+The result should be in `build/gerber_viewer`
 
 Note that debug builds create a bare executable, release builds create an app package.
 
@@ -142,12 +142,12 @@ $ sudo pacman -S base-devel cmake ninja pkgconf \
 #### Clone and build
 
 ```
-$ git clone https://github.com/cskilbeck/gerber_explorer
-$ cd gerber_explorer
+$ git clone https://github.com/cskilbeck/gerber_viewer
+$ cd gerber_viewer
 $ cmake -G Ninja -B build
 $ cmake --build build
 ```
 
-The executable will be at `build/gerber_explorer/gerber_explorer`.
+The executable will be at `build/gerber_viewer/gerber_viewer`.
 
 The first configure pulls down ~10 dependencies via CMake FetchContent (SDL3, Dear ImGui, cpptrace, libtess2, Clipper2, nativefiledialog-extended, nlohmann/json, stb, DirectXMath, and a prebuilt DXC binary used at build time to compile HLSL shaders to SPIR-V). It takes a few minutes the first time; subsequent builds are incremental.
