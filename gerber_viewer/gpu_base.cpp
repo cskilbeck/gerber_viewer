@@ -520,6 +520,19 @@ namespace gpu
             return bs;
         };
 
+        auto max_blend = []() -> SDL_GPUColorTargetBlendState {
+            SDL_GPUColorTargetBlendState bs{};
+            bs.enable_blend = true;
+            bs.src_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            bs.dst_color_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            bs.color_blend_op = SDL_GPU_BLENDOP_MAX;
+            bs.src_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            bs.dst_alpha_blendfactor = SDL_GPU_BLENDFACTOR_ONE;
+            bs.alpha_blend_op = SDL_GPU_BLENDOP_MAX;
+            bs.color_write_mask = SDL_GPU_COLORCOMPONENT_R | SDL_GPU_COLORCOMPONENT_G | SDL_GPU_COLORCOMPONENT_B | SDL_GPU_COLORCOMPONENT_A;
+            return bs;
+        };
+
         // ---- Solid pipeline (render to RT, alpha blend) ----
         {
             SDL_GPUColorTargetBlendState bs = alpha_blend(true);
@@ -570,6 +583,11 @@ namespace gpu
 
             stencil_cover = dev.create_pipeline(pi);
             LOG_INFO("  stencil_cover pipeline: {}", stencil_cover != nullptr ? "OK" : "FAILED");
+
+            // Selection variant: MAX blend so R (hovered), G (selected), B (active) channels never overwrite each other
+            ct.blend_state = max_blend();
+            stencil_cover_select = dev.create_pipeline(pi);
+            LOG_INFO("  stencil_cover_select pipeline: {}", stencil_cover_select != nullptr ? "OK" : "FAILED");
         }
 
         // ---- Color pipeline (render to swapchain, alpha blend) ----
@@ -644,6 +662,12 @@ namespace gpu
 
             layer_fill = dev.create_pipeline(pi);
             LOG_INFO("  layer_fill pipeline: {}", layer_fill != nullptr ? "OK" : "FAILED");
+
+            // Selection variant: MAX blend so overlapping hovered/selected/active entities merge RGB channels cleanly
+            ct.blend_state = max_blend();
+            layer_fill_select = dev.create_pipeline(pi);
+            LOG_INFO("  layer_fill_select pipeline: {}", layer_fill_select != nullptr ? "OK" : "FAILED");
+            ct.blend_state = alpha_blend(true);
 
             // Wireframe variant
             pi.rasterizer_state.fill_mode = SDL_GPU_FILLMODE_LINE;
@@ -779,6 +803,11 @@ namespace gpu
 
             sdf_fill = dev.create_pipeline(pi);
             LOG_INFO("  sdf_fill pipeline: {}", sdf_fill != nullptr ? "OK" : "FAILED");
+
+            // Selection variant: MAX blend so overlapping hovered/selected/active primitives merge RGB channels cleanly
+            ct.blend_state = max_blend();
+            sdf_fill_select = dev.create_pipeline(pi);
+            LOG_INFO("  sdf_fill_select pipeline: {}", sdf_fill_select != nullptr ? "OK" : "FAILED");
         }
 
         // ---- Analytic SDF outline pipeline (render to MSAA RT without stencil, additive blend) ----
@@ -865,8 +894,8 @@ namespace gpu
             LOG_INFO("  stencil_arc pipeline: {}", stencil_arc != nullptr ? "OK" : "FAILED");
         }
 
-        if(!solid || !color || !color_lines || !layer_fill || !layer_fill_wireframe || !blit || !selection || !line2 ||
-           !sdf_fill || !sdf_outline || !stencil_chord || !stencil_arc || !stencil_cover) {
+        if(!solid || !color || !color_lines || !layer_fill || !layer_fill_select || !layer_fill_wireframe || !blit || !selection || !line2 ||
+           !sdf_fill || !sdf_fill_select || !sdf_outline || !stencil_chord || !stencil_arc || !stencil_cover || !stencil_cover_select) {
             LOG_ERROR("One or more GPU pipelines failed to create");
             cleanup(dev);
             return false;
@@ -882,6 +911,7 @@ namespace gpu
         dev.release_pipeline(color);
         dev.release_pipeline(color_lines);
         dev.release_pipeline(layer_fill);
+        dev.release_pipeline(layer_fill_select);
         dev.release_pipeline(layer_fill_wireframe);
         dev.release_pipeline(blit);
         dev.release_pipeline(blit_blend_premultiplied);
@@ -890,14 +920,16 @@ namespace gpu
         dev.release_pipeline(line2);
         dev.release_pipeline(line2_additive);
         dev.release_pipeline(sdf_fill);
+        dev.release_pipeline(sdf_fill_select);
         dev.release_pipeline(sdf_outline);
         dev.release_pipeline(stencil_chord);
         dev.release_pipeline(stencil_arc);
         dev.release_pipeline(stencil_cover);
+        dev.release_pipeline(stencil_cover_select);
         dev.release_sampler(nearest_sampler);
-        solid = color = color_lines = layer_fill = layer_fill_wireframe = blit = blit_blend_premultiplied = nullptr;
+        solid = color = color_lines = layer_fill = layer_fill_select = layer_fill_wireframe = blit = blit_blend_premultiplied = nullptr;
         selection = selection_blend = line2 = line2_additive = nullptr;
-        sdf_fill = sdf_outline = stencil_chord = stencil_arc = stencil_cover = nullptr;
+        sdf_fill = sdf_fill_select = sdf_outline = stencil_chord = stencil_arc = stencil_cover = stencil_cover_select = nullptr;
         nearest_sampler = nullptr;
     }
 

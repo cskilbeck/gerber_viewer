@@ -162,6 +162,7 @@ namespace gpu
         SDL_GPUGraphicsPipeline *color{};
         SDL_GPUGraphicsPipeline *color_lines{};
         SDL_GPUGraphicsPipeline *layer_fill{};
+        SDL_GPUGraphicsPipeline *layer_fill_select{};
         SDL_GPUGraphicsPipeline *layer_fill_wireframe{};
         SDL_GPUGraphicsPipeline *blit{};
         SDL_GPUGraphicsPipeline *blit_blend_premultiplied{};
@@ -170,10 +171,12 @@ namespace gpu
         SDL_GPUGraphicsPipeline *line2{};
         SDL_GPUGraphicsPipeline *line2_additive{};
         SDL_GPUGraphicsPipeline *sdf_fill{};
+        SDL_GPUGraphicsPipeline *sdf_fill_select{};
         SDL_GPUGraphicsPipeline *sdf_outline{};
         SDL_GPUGraphicsPipeline *stencil_chord{};
         SDL_GPUGraphicsPipeline *stencil_arc{};
         SDL_GPUGraphicsPipeline *stencil_cover{};
+        SDL_GPUGraphicsPipeline *stencil_cover_select{};
 
         // Sampler for MSAA texture reads
         SDL_GPUSampler *nearest_sampler{};

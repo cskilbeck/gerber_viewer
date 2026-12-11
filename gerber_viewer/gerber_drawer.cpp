@@ -904,6 +904,7 @@ namespace gerber
         if(!e.bounds.contains(pt)) {
             return false;
         }
+        bool const entity_is_clear = (e.flags & entity_flags_t::clear) != 0;
         bool inside = false;
         for(uint32_t i = 0; i < e.pick_count; ++i) {
             pick_item const &pi = pick_items[e.pick_first + i];
@@ -917,7 +918,7 @@ namespace gerber
                 }
             }
             if(hit) {
-                inside = (pi.is_clear == 0);
+                inside = ((pi.is_clear != 0) == entity_is_clear);
             }
         }
         return inside;
@@ -940,9 +941,10 @@ namespace gerber
         if(point_in_entity(e, bl) || point_in_entity(e, tr) || point_in_entity(e, tl) || point_in_entity(e, br)) {
             return true;
         }
+        bool const entity_is_clear = (e.flags & entity_flags_t::clear) != 0;
         for(uint32_t i = 0; i < e.pick_count; ++i) {
             pick_item const &pi = pick_items[e.pick_first + i];
-            if(pi.is_clear != 0) {
+            if((pi.is_clear != 0) != entity_is_clear) {
                 continue;
             }
             if(pi.kind == pick_sdf) {

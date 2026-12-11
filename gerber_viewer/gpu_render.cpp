@@ -161,31 +161,33 @@ void gerber_viewer::gpu_render()
         });
     }
 
-    for(auto *layer_ptr : ordered_layers) {
-        gerber_layer &layer = *layer_ptr;
-
-        // Ensure GPU resources exist
+    // Helper: create GPU resources and sync entity_flags -> GPU flags_buffer
+    auto sync_layer_gpu = [this](gerber_layer &layer) {
         layer.gpu_resources.create(gpu_dev, *layer.drawer);
         if(!layer.gpu_resources.ready) {
-            continue;
+            return;
         }
-
-        // Sync entity flags CPU-side (OR across multiple tesselator_entity instances sharing an entity_id, e.g. %SR), then upload to GPU buffer
-        {
-            size_t const flag_count = layer.drawer->entity_flags.size();
-            if(flag_count > 0) {
-                std::vector<uint8_t> merged_flags(flag_count, 0);
-                for(auto const &e : layer.drawer->entities) {
-                    int id = e.entity_id();
-                    if(id >= 0 && static_cast<size_t>(id) < flag_count) {
-                        merged_flags[static_cast<size_t>(id)] |= static_cast<uint8_t>(e.flags);
-                    }
-                }
-                if(memcmp(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count) != 0) {
-                    memcpy(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count);
-                    layer.gpu_resources.update_flags(gpu_dev, *layer.drawer);
+        size_t const flag_count = layer.drawer->entity_flags.size();
+        if(flag_count > 0) {
+            std::vector<uint8_t> merged_flags(flag_count, 0);
+            for(auto const &e : layer.drawer->entities) {
+                int id = e.entity_id();
+                if(id >= 0 && static_cast<size_t>(id) < flag_count) {
+                    merged_flags[static_cast<size_t>(id)] |= static_cast<uint8_t>(e.flags);
                 }
             }
+            if(memcmp(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count) != 0) {
+                memcpy(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count);
+                layer.gpu_resources.update_flags(gpu_dev, *layer.drawer);
+            }
+        }
+    };
+
+    for(auto *layer_ptr : ordered_layers) {
+        gerber_layer &layer = *layer_ptr;
+        sync_layer_gpu(layer);
+        if(!layer.gpu_resources.ready) {
+            continue;
         }
 
         gpu_render_layer(cmd, layer, outline_layer);
@@ -234,8 +236,11 @@ void gerber_viewer::gpu_render()
     }
 
     // ---- Selection overlay ----
-    if(selected_layer != nullptr && selected_layer->is_valid() && !selected_layer->drawer->entities.empty() && selected_layer->gpu_resources.ready) {
-        gpu_render_selection(cmd, swapchain_texture);
+    if(selected_layer != nullptr && selected_layer->is_valid() && !selected_layer->drawer->entities.empty()) {
+        sync_layer_gpu(*selected_layer);
+        if(selected_layer->gpu_resources.ready) {
+            gpu_render_selection(cmd, swapchain_texture);
+        }
     }
 
     // ---- Overlay graphics (axes, selection rect, measure line) ----
@@ -503,7 +508,7 @@ void gerber_viewer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &la
                 }
 
                 // Step C: Cover quad (writes color where stencil != 0 and resets stencil to 0)
-                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover);
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover_select);
                 struct { gpu::matrix transform; float color[4]; } cover_u{};
                 cover_u.transform = world_matrix;
                 cover_u.color[0] = eff_clear ? 0.0f : 1.0f;
@@ -578,7 +583,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
 
         // 1a. Direct convex fill triangles
         if(res.vertex_buffer && res.index_buffer && res.num_indices > 0) {
-            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.layer_fill);
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.layer_fill_select);
 
             struct { gpu::matrix transform; int32_t draw_flags; int32_t _pad[3]; } vs_uni{};
             vs_uni.transform = world_matrix;
@@ -602,7 +607,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
 
         // 1b. Analytic SDF primitives
         if(res.sdf_prim_buffer && res.num_sdf_prims > 0 && gpu_quad_vbo) {
-            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_fill);
+            SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.sdf_fill_select);
 
             struct {
                 gpu::matrix transform;
@@ -673,7 +678,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
                     SDL_DrawGPUPrimitives(pass, res.num_stencil_arc_verts, 1, 0, 0);
                 }
 
-                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover);
+                SDL_BindGPUGraphicsPipeline(pass, gpu_pipelines.stencil_cover_select);
                 struct { gpu::matrix transform; float color[4]; } cover_u{};
                 cover_u.transform = world_matrix;
                 cover_u.color[0] = ch.r;
@@ -693,9 +698,9 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
 
     // ---- Step 2: Blit selection fill to swapchain ----
     {
-        gpu::color hovered_color = 0x80ffffff;
+        gpu::color hovered_color = 0x60ffffff;
         gpu::color selected_color = 0x90ffffff;
-        gpu::color active_color = 0xb0ffffff;
+        gpu::color active_color = 0xd0ffffff;
 
         SDL_GPUColorTargetInfo blit_ct{};
         blit_ct.texture = swapchain_texture;
