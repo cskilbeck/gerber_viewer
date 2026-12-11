@@ -92,6 +92,16 @@ namespace gerber_lib
         int accuracy_decimal_places{ 6 };
 
         int current_net_id{};
+        int next_sr_group_id{ 0 };
+
+        struct block_frame
+        {
+            gerber_aperture *block{ nullptr };
+            std::vector<gerber_net *> *prev_active_nets{ nullptr };
+            gerber_level *prev_level{ nullptr };
+            gerber_net_state *prev_net_state{ nullptr };
+        };
+        std::vector<block_frame> block_stack;
 
         gerber_stats stats{};
         gerber_image image{};
@@ -125,19 +135,20 @@ namespace gerber_lib
         gerber_error_code parse_drill_file();
 
         gerber_error_code draw(gerber_draw_interface &drawer) const;
+        gerber_error_code draw_nets(gerber_draw_interface &drawer, std::vector<gerber_net *> const &nets, int depth = 0) const;
         gerber_error_code lines(gerber_draw_interface &drawer) const;
-        gerber_error_code fill_region_path(gerber_draw_interface &drawer, size_t net_index, gerber_polarity polarity) const;
+        gerber_error_code fill_region_path(gerber_draw_interface &drawer, std::vector<gerber_net *> const &nets, size_t net_index, gerber_polarity polarity) const;
 
         gerber_error_code draw_linear_interpolation(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture *aperture) const;
         gerber_error_code draw_linear_circle(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture const *aperture) const;
         gerber_error_code draw_linear_rectangle(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture const *aperture) const;
         gerber_error_code draw_macro(gerber_draw_interface &drawer, gerber_net *net, gerber_aperture const *macro_aperture) const;
-        gerber_error_code draw_capsule(gerber_draw_interface &drawer, gerber_net *net, double width, double height) const;
+        gerber_error_code draw_capsule(gerber_draw_interface &drawer, gerber_net *net, double width, double height, double hole_diameter = 0.0) const;
         gerber_error_code draw_arc(gerber_draw_interface &drawer, gerber_net *net, double thickness) const;
-        gerber_error_code draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius) const;
-        gerber_error_code draw_rectangle(gerber_draw_interface &drawer, gerber_net *net, rect const &draw_rect) const;
+        gerber_error_code draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius, double hole_diameter = 0.0) const;
+        gerber_error_code draw_rectangle(gerber_draw_interface &drawer, gerber_net *net, rect const &draw_rect, double hole_diameter = 0.0) const;
 
-        gerber_error_code fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees) const;
+        gerber_error_code fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees, double hole_diameter = 0.0) const;
 
         gerber_error_code parse_gerber_segment(gerber_net *net);
 

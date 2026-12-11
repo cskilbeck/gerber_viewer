@@ -603,8 +603,129 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
+    //////////////////////////////////////////////////////////////////////
+    // Similarity transform + polarity adapter for %SR, %AB, and %LM/%LR/%LS
+
+    struct transform_draw_adapter final : gerber_draw_interface
+    {
+        gerber_draw_interface &target;
+        matrix xform;
+        double uniform_scale;
+        bool flips_winding;
+        bool flip_polarity;
+        gerber_net *override_net;
+
+        transform_draw_adapter(gerber_draw_interface &t, matrix const &m, bool flip_pol = false, gerber_net *net_override = nullptr)
+            : target(t)
+            , xform(m)
+            , uniform_scale(std::sqrt(m.A * m.A + m.B * m.B))
+            , flips_winding((m.A * m.D - m.B * m.C) < 0.0)
+            , flip_polarity(flip_pol)
+            , override_net(net_override)
+        {
+        }
+
+        void set_gerber(gerber_file *g) override
+        {
+            target.set_gerber(g);
+        }
+
+        gerber_polarity map_polarity(gerber_polarity p) const
+        {
+            if(!flip_polarity) {
+                return p;
+            }
+            return (p == polarity_clear) ? polarity_dark : polarity_clear;
+        }
+
+        gerber_net *map_net(gerber_net *n) const
+        {
+            return (override_net != nullptr) ? override_net : n;
+        }
+
+        void transform_arc_angles(double start_deg, double end_deg, double &out_start_deg, double &out_end_deg) const
+        {
+            double sr = deg_2_rad(start_deg);
+            double ux = std::cos(sr);
+            double uy = std::sin(sr);
+            double vx = ux * xform.A + uy * xform.C;
+            double vy = ux * xform.B + uy * xform.D;
+            out_start_deg = rad_2_deg(std::atan2(vy, vx));
+            double sweep = end_deg - start_deg;
+            out_end_deg = out_start_deg + (flips_winding ? -sweep : sweep);
+        }
+
+        bool draw_analytic_circle(vec2d const &center, double radius, gerber_polarity polarity, gerber_net *net, gerber_error_code &err) override
+        {
+            return target.draw_analytic_circle(transform_point(xform, center), radius * uniform_scale, map_polarity(polarity), map_net(net), err);
+        }
+
+        bool draw_analytic_capsule(vec2d const &p0, vec2d const &p1, double radius, gerber_polarity polarity, gerber_net *net, gerber_error_code &err) override
+        {
+            return target.draw_analytic_capsule(transform_point(xform, p0), transform_point(xform, p1), radius * uniform_scale, map_polarity(polarity),
+                                                map_net(net), err);
+        }
+
+        bool draw_analytic_arc(vec2d const &center, double radius, double start_degrees, double end_degrees, double half_width, gerber_polarity polarity,
+                               gerber_net *net, gerber_error_code &err) override
+        {
+            double s_deg = 0.0;
+            double e_deg = 0.0;
+            transform_arc_angles(start_degrees, end_degrees, s_deg, e_deg);
+            return target.draw_analytic_arc(transform_point(xform, center), radius * uniform_scale, s_deg, e_deg, half_width * uniform_scale,
+                                            map_polarity(polarity), map_net(net), err);
+        }
+
+        gerber_error_code fill_elements(gerber_draw_element const *elements, size_t num_elements, gerber_polarity polarity, gerber_net *net) override
+        {
+            std::vector<gerber_draw_element> xformed;
+            xformed.reserve(num_elements);
+            for(size_t i = 0; i < num_elements; ++i) {
+                gerber_draw_element const &el = elements[i];
+                if(el.draw_element_type == draw_element_line) {
+                    xformed.emplace_back(transform_point(xform, el.line.start), transform_point(xform, el.line.end));
+                } else {
+                    double s_deg = 0.0;
+                    double e_deg = 0.0;
+                    transform_arc_angles(el.arc.start_degrees, el.arc.end_degrees, s_deg, e_deg);
+                    xformed.emplace_back(transform_point(xform, el.arc.center), s_deg, e_deg, el.arc.radius * uniform_scale);
+                }
+            }
+            return target.fill_elements(xformed.data(), xformed.size(), map_polarity(polarity), map_net(net));
+        }
+    };
+
+    //////////////////////////////////////////////////////////////////////
+
+    matrix make_object_linear_matrix(gerber_net_state const &ns)
+    {
+        // Per Gerber spec 4.9: mirror first, then rotate, then scale
+        double mx = (ns.object_mirror == mirror_state_flip_a || ns.object_mirror == mirror_state_flip_ab) ? -1.0 : 1.0;
+        double my = (ns.object_mirror == mirror_state_flip_b || ns.object_mirror == mirror_state_flip_ab) ? -1.0 : 1.0;
+        matrix m = matrix::scale({ mx, my });
+        if(ns.object_rotation != 0.0) {
+            m = matrix::multiply(m, matrix::rotate(ns.object_rotation));
+        }
+        if(ns.object_scale != 1.0) {
+            m = matrix::multiply(m, matrix::scale({ ns.object_scale, ns.object_scale }));
+        }
+        return m;
+    }
+
+    bool has_object_transform(gerber_net_state const *ns)
+    {
+        return ns != nullptr && (ns->object_mirror != mirror_state_none || ns->object_rotation != 0.0 || ns->object_scale != 1.0);
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
     void gerber_file::cleanup()
     {
+        for(auto &frame : block_stack) {
+            delete frame.block;
+        }
+        block_stack.clear();
+        next_sr_group_id = 0;
         file_attributes.clear();
         attributes.clear();
         comments.clear();
@@ -1483,12 +1604,121 @@ namespace gerber_lib
             } break;
 
                 //////////////////////////////////////////////////////////////////////
-                // AB: aperture block - NOT SUPPORTED
+                // AB: aperture block (Gerber X2)
 
             case 'AB': {
+                char c;
+                CHECK(reader.peek(&c));
+                if(c == '*') {
+                    // Close current block aperture
+                    if(block_stack.empty()) {
+                        return stats.error(reader, error_invalid_code, "Unexpected %AB*% without matching %ABD<n>*%");
+                    }
+                    block_frame frame = block_stack.back();
+                    block_stack.pop_back();
 
-                return stats.error(reader, error_unsupported_command, "{} (block aperture) not supported", string_from_uint32(command));
-            }
+                    int aperture_number = frame.block->aperture_number;
+                    if(image.apertures.contains(aperture_number)) {
+                        stats.error(reader, error_duplicate_aperture_number, "aperture {} already defined, overwriting", aperture_number);
+                        delete image.apertures[aperture_number];
+                    }
+                    image.apertures[aperture_number] = frame.block;
+                    stats.add_new_d_list(aperture_number);
+
+                    image.active_nets = frame.prev_active_nets;
+                    state.level = frame.prev_level;
+                    state.net_state = frame.prev_net_state;
+                    LOG_DEBUG("Closed block aperture D{} ({} nets)", aperture_number, frame.block->block_nets.size());
+                } else if(c == 'D') {
+                    // Open new block aperture %ABD<id>*%
+                    constexpr size_t max_block_depth = 16;
+                    if(block_stack.size() >= max_block_depth) {
+                        return stats.error(reader, error_out_of_range, "Block aperture nesting depth exceeds {}", max_block_depth);
+                    }
+                    reader.skip(1);    // consume 'D'
+                    int aperture_number = 0;
+                    CHECK(reader.get_int(&aperture_number));
+                    if(aperture_number < min_aperture || aperture_number > max_num_apertures) {
+                        return stats.error(reader, error_bad_aperture_number, "{}, must be >= {}, <= {}", aperture_number, min_aperture, max_num_apertures);
+                    }
+
+                    auto *block = new gerber_aperture();
+                    block->aperture_type = aperture_type_block;
+                    block->aperture_number = aperture_number;
+                    block->unit = state.net_state->unit;
+
+                    block_frame frame{};
+                    frame.block = block;
+                    frame.prev_active_nets = image.active_nets;
+                    frame.prev_level = state.level;
+                    frame.prev_net_state = state.net_state;
+                    block_stack.push_back(frame);
+
+                    image.active_nets = &block->block_nets;
+
+                    // Per Gerber spec 4.11: new block starts with dark polarity and identity object transform
+                    state.level = new gerber_level(&image);
+                    state.level->polarity = polarity_dark;
+                    state.level->step_and_repeat.pos = { 1.0, 1.0 };
+                    state.level->step_and_repeat.distance = { 0.0, 0.0 };
+                    state.level->sr_group_id = 0;
+
+                    state.net_state = new gerber_net_state(&image);
+                    state.net_state->object_mirror = mirror_state_none;
+                    state.net_state->object_rotation = 0.0;
+                    state.net_state->object_scale = 1.0;
+
+                    LOG_DEBUG("Opened block aperture D{}", aperture_number);
+                } else {
+                    return stats.error(reader, error_malformed_command, "Expected D<id> or * after AB, got {}", string_from_char(c));
+                }
+            } break;
+
+                //////////////////////////////////////////////////////////////////////
+                // LM: load mirroring (Gerber X2)
+
+            case 'LM': {
+                std::string mode;
+                CHECK(reader.read_until(&mode, '*'));
+                state.net_state = new gerber_net_state(&image);
+                if(mode == "N") {
+                    state.net_state->object_mirror = mirror_state_none;
+                } else if(mode == "X") {
+                    state.net_state->object_mirror = mirror_state_flip_a;
+                } else if(mode == "Y") {
+                    state.net_state->object_mirror = mirror_state_flip_b;
+                } else if(mode == "XY" || mode == "YX") {
+                    state.net_state->object_mirror = mirror_state_flip_ab;
+                } else {
+                    return stats.error(reader, error_malformed_command, "Invalid LM mode: {}", mode);
+                }
+                LOG_DEBUG("LM object_mirror = {}", state.net_state->object_mirror);
+            } break;
+
+                //////////////////////////////////////////////////////////////////////
+                // LR: load rotation (Gerber X2)
+
+            case 'LR': {
+                double angle = 0.0;
+                CHECK(reader.get_double(&angle));
+                state.net_state = new gerber_net_state(&image);
+                state.net_state->object_rotation = angle;
+                LOG_DEBUG("LR object_rotation = {}", angle);
+            } break;
+
+                //////////////////////////////////////////////////////////////////////
+                // LS: load scaling (Gerber X2)
+
+            case 'LS': {
+                double sc = 1.0;
+                CHECK(reader.get_double(&sc));
+                if(sc <= 0.0) {
+                    return stats.error(reader, error_out_of_range, "LS scale must be > 0, got {}", sc);
+                }
+                state.net_state = new gerber_net_state(&image);
+                state.net_state->object_scale = sc;
+                LOG_DEBUG("LS object_scale = {}", sc);
+            } break;
 
                 //////////////////////////////////////////////////////////////////////
                 // LN: level name
@@ -1624,6 +1854,7 @@ namespace gerber_lib
 
                 state.level->step_and_repeat.pos = { 1.0, 1.0 };
                 state.level->step_and_repeat.distance = { 0.0, 0.0 };
+                state.level->sr_group_id = 0;
 
                 char c;
                 CHECK(reader.read_char(&c));
@@ -1671,6 +1902,10 @@ namespace gerber_lib
                         return stats.error(reader, error_invalid_step_and_repeat, "expected [X|Y|I|J], got {}", string_from_char(c));
                     }
                     CHECK(reader.read_char(&c));
+                }
+                if(state.level->step_and_repeat.pos.x > 1.0 || state.level->step_and_repeat.pos.y > 1.0) {
+                    next_sr_group_id += 1;
+                    state.level->sr_group_id = next_sr_group_id;
                 }
                 LOG_DEBUG("Step and repeat: POS: {},{}, DISTANCE: {},{}",
                           state.level->step_and_repeat.pos.x,
@@ -1922,25 +2157,27 @@ namespace gerber_lib
 
     void gerber_file::update_image_bounds(rect const &bounds, double repeat_offset_x, double repeat_offset_y, gerber_image &cur_image) const
     {
-        double minx = bounds.min_pos.x + repeat_offset_x;
-        double maxx = bounds.max_pos.x + repeat_offset_x;
-        double miny = bounds.min_pos.y + repeat_offset_y;
-        double maxy = bounds.max_pos.y + repeat_offset_y;
-
-        if(minx < cur_image.info.extent.min_pos.x) {
-            cur_image.info.extent.min_pos.x = minx;
+        if(!bounds.is_normalized()) {
+            return;
         }
+        rect &target = !block_stack.empty() ? block_stack.back().block->block_bounds : cur_image.info.extent;
 
-        if(maxx > cur_image.info.extent.max_pos.x) {
-            cur_image.info.extent.max_pos.x = maxx;
+        double minx = std::min(bounds.min_pos.x, bounds.min_pos.x + repeat_offset_x);
+        double maxx = std::max(bounds.max_pos.x, bounds.max_pos.x + repeat_offset_x);
+        double miny = std::min(bounds.min_pos.y, bounds.min_pos.y + repeat_offset_y);
+        double maxy = std::max(bounds.max_pos.y, bounds.max_pos.y + repeat_offset_y);
+
+        if(minx < target.min_pos.x) {
+            target.min_pos.x = minx;
         }
-
-        if(miny < cur_image.info.extent.min_pos.y) {
-            cur_image.info.extent.min_pos.y = miny;
+        if(maxx > target.max_pos.x) {
+            target.max_pos.x = maxx;
         }
-
-        if(maxy > cur_image.info.extent.max_pos.y) {
-            cur_image.info.extent.max_pos.y = maxy;
+        if(miny < target.min_pos.y) {
+            target.min_pos.y = miny;
+        }
+        if(maxy > target.max_pos.y) {
+            target.max_pos.y = maxy;
         }
     }
 
@@ -1969,29 +2206,38 @@ namespace gerber_lib
         } break;
 
         case aperture_type_macro_moire: {
+            FAIL_IF(macro.parameters.size() < moire_num_parameters, error_bad_parameter_count);
             double crosshair_length = macro.parameters[moire_crosshair_length];
+            double crosshair_thickness = macro.parameters[moire_crosshair_line_width];
             double outside_diameter = macro.parameters[moire_outside_diameter];
+            double rotation = macro.parameters[moire_rotation];
             vec2d offset{ macro.parameters[moire_centre_x], macro.parameters[moire_centre_y] };
-            double radius = std::max(crosshair_length, outside_diameter) / 2.0;
-            vec2d center{ net->end.x + offset.x, net->end.y + offset.y };
+            matrix apm = matrix::multiply(aperture_matrix, matrix::rotate(rotation));
+            apm = matrix::multiply(apm, matrix::translate(net->end));
+            vec2d center(offset, apm);
+            double radius = std::max(std::hypot(crosshair_length * 0.5, crosshair_thickness * 0.5), outside_diameter * 0.5);
             points.clear();
             points.reserve(4);
-            points.emplace_back(center.x - radius, center.y + radius, aperture_matrix);
-            points.emplace_back(center.x + radius, center.y + radius, aperture_matrix);
-            points.emplace_back(center.x - radius, center.y - radius, aperture_matrix);
-            points.emplace_back(center.x + radius, center.y - radius, aperture_matrix);
+            points.emplace_back(center.x - radius, center.y + radius);
+            points.emplace_back(center.x + radius, center.y + radius);
+            points.emplace_back(center.x - radius, center.y - radius);
+            points.emplace_back(center.x + radius, center.y - radius);
         } break;
 
         case aperture_type_macro_thermal: {
+            FAIL_IF(macro.parameters.size() < thermal_num_parameters, error_bad_parameter_count);
             double radius = macro.parameters[thermal_outside_diameter] / 2.0;
+            double rotation = macro.parameters[thermal_rotation];
             vec2d offset{ macro.parameters[thermal_centre_x], macro.parameters[thermal_centre_y] };
-            vec2d center{ net->end.x + offset.x, net->end.y + offset.y };
+            matrix apm = matrix::multiply(aperture_matrix, matrix::rotate(rotation));
+            apm = matrix::multiply(apm, matrix::translate(net->end));
+            vec2d center(offset, apm);
             points.clear();
             points.reserve(4);
-            points.emplace_back(center.x - radius, center.y + radius, aperture_matrix);
-            points.emplace_back(center.x + radius, center.y + radius, aperture_matrix);
-            points.emplace_back(center.x - radius, center.y - radius, aperture_matrix);
-            points.emplace_back(center.x + radius, center.y - radius, aperture_matrix);
+            points.emplace_back(center.x - radius, center.y + radius);
+            points.emplace_back(center.x + radius, center.y + radius);
+            points.emplace_back(center.x - radius, center.y - radius);
+            points.emplace_back(center.x + radius, center.y - radius);
         } break;
 
         case aperture_type_macro_polygon: {
@@ -2238,50 +2484,52 @@ namespace gerber_lib
                     return round(D * m) / m;
                 };
 
-                // Entity detection
+                // Entity detection (only for top-level image nets, not inside %AB block definitions)
 
                 int current_entity_id = entity_id;
 
-                if(state.is_region_fill) {
-                    if(state.interpolation == interpolation_region_end) {
-                        if(entities.empty()) {
-                            LOG_ERROR("Huh? Wheres the entity man?");
-                            add_entity();
+                if(block_stack.empty()) {
+                    if(state.is_region_fill) {
+                        if(state.interpolation == interpolation_region_end) {
+                            if(entities.empty()) {
+                                LOG_ERROR("Huh? Wheres the entity man?");
+                                add_entity();
+                            }
+                            entities.back().line_number_end = reader.line_number;
+                            entity_id += 1;
+                            LOG_VERBOSE("ENTITY {} ENDS: {}", entity_id, entities.back());
                         }
-                        entities.back().line_number_end = reader.line_number;
-                        entity_id += 1;
-                        LOG_VERBOSE("ENTITY {} ENDS: {}", entity_id, entities.back());
-                    }
-                } else
-                    switch(state.aperture_state) {
+                    } else
+                        switch(state.aperture_state) {
 
-                    case aperture_state_off:
-                    case aperture_state_on:
+                        case aperture_state_off:
+                        case aperture_state_on:
 
-                        switch(state.interpolation) {
-                        case interpolation_linear:
-                        case interpolation_clockwise_circular:
-                        case interpolation_counterclockwise_circular:
+                            switch(state.interpolation) {
+                            case interpolation_linear:
+                            case interpolation_clockwise_circular:
+                            case interpolation_counterclockwise_circular:
+                                add_entity();
+                                LOG_VERBOSE("ENTITY {} OCCURS: {} ({})", entity_id, entities.back(), state.aperture_state);
+                                entity_id += 1;
+                                break;
+                            case interpolation_region_start:
+                                add_entity();
+                                LOG_VERBOSE("ENTITY {} OCCURS: {} ({})", entity_id, entities.back(), state.aperture_state);
+                                break;
+                            case interpolation_region_end:
+                                LOG_ERROR("Shouldn't get here...({})", state.aperture_state);
+                                break;
+                            }
+                            break;
+
+                        case aperture_state_flash:
                             add_entity();
                             LOG_VERBOSE("ENTITY {} OCCURS: {} ({})", entity_id, entities.back(), state.aperture_state);
                             entity_id += 1;
                             break;
-                        case interpolation_region_start:
-                            add_entity();
-                            LOG_VERBOSE("ENTITY {} OCCURS: {} ({})", entity_id, entities.back(), state.aperture_state);
-                            break;
-                        case interpolation_region_end:
-                            LOG_ERROR("Shouldn't get here...({})", state.aperture_state);
-                            break;
                         }
-                        break;
-
-                    case aperture_state_flash:
-                        add_entity();
-                        LOG_VERBOSE("ENTITY {} OCCURS: {} ({})", entity_id, entities.back(), state.aperture_state);
-                        entity_id += 1;
-                        break;
-                    }
+                }
 
                 net = new gerber_net(&image, net, state.level, state.net_state);
                 net->entity_id = current_entity_id;
@@ -2493,11 +2741,39 @@ namespace gerber_lib
                             a = ap->second;
                         }
 
-                        if(a != nullptr && a->aperture_type == aperture_type_macro) {
+                        if(a != nullptr && a->aperture_type == aperture_type_block) {
+                            bounding_box = whole_box;
+                            if(a->block_bounds.is_normalized()) {
+                                matrix bm = make_object_linear_matrix(*state.net_state);
+                                bm = matrix::multiply(bm, matrix::translate(net->end));
+                                bm = matrix::multiply(bm, aperture_matrix);
+                                vec2d corners[4] = {
+                                    { a->block_bounds.min_pos.x, a->block_bounds.min_pos.y },
+                                    { a->block_bounds.max_pos.x, a->block_bounds.min_pos.y },
+                                    { a->block_bounds.max_pos.x, a->block_bounds.max_pos.y },
+                                    { a->block_bounds.min_pos.x, a->block_bounds.max_pos.y },
+                                };
+                                for(auto const &c : corners) {
+                                    update_bounds(bounding_box, bm, c);
+                                }
+                                if(state.level->polarity != polarity_clear) {
+                                    update_image_bounds(bounding_box, repeat_offset.x, repeat_offset.y, image);
+                                }
+                            }
+                            net->bounding_box = bounding_box;
+                        } else if(a != nullptr && a->aperture_type == aperture_type_macro) {
                             bounding_box = whole_box;
                             std::vector<vec2d> points{};
                             for(auto m : a->macro_parameters_list) {
                                 CHECK(get_aperture_points(*m, net, points));
+                                if(has_object_transform(state.net_state)) {
+                                    matrix lm = make_object_linear_matrix(*state.net_state);
+                                    matrix om = matrix::multiply(matrix::translate(net->end.negate()), lm);
+                                    om = matrix::multiply(om, matrix::translate(net->end));
+                                    for(auto &pt : points) {
+                                        pt = transform_point(om, pt);
+                                    }
+                                }
                                 update_net_bounds(bounding_box, points);
                             }
                             update_image_bounds(bounding_box, repeat_offset.x, repeat_offset.y, image);
@@ -2511,6 +2787,11 @@ namespace gerber_lib
                                 ap_size.y = ap_size.x;
                                 if((a->aperture_type == aperture_type_rectangle || a->aperture_type == aperture_type_oval) && a->parameters.size() >= 2) {
                                     ap_size.y = a->parameters[1];
+                                }
+                                if(net->aperture_state == aperture_state_flash && has_object_transform(state.net_state)) {
+                                    double diag = std::hypot(ap_size.x, ap_size.y) * state.net_state->object_scale;
+                                    ap_size.x = diag;
+                                    ap_size.y = diag;
                                 }
                             }
                             // If it's an arc path, use a special calculation.
@@ -2580,20 +2861,24 @@ namespace gerber_lib
             } break;
             }
         }
+        if(!block_stack.empty()) {
+            return stats.error(reader, error_unterminated_command, "Unclosed %AB block aperture at EOF");
+        }
         return ok;
     }
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::fill_region_path(gerber_draw_interface &drawer, size_t net_index, gerber_polarity polarity) const
+    gerber_error_code gerber_file::fill_region_path(gerber_draw_interface &drawer, std::vector<gerber_net *> const &nets, size_t net_index,
+                                                    gerber_polarity polarity) const
     {
         std::vector<gerber_draw_element> elements;
 
-        gerber_net *gnet = image.nets[net_index];
+        gerber_net *gnet = nets[net_index];
 
-        for(size_t last_index = net_index + 1; last_index < image.nets.size(); ++last_index) {
+        for(size_t last_index = net_index + 1; last_index < nets.size(); ++last_index) {
 
-            gerber_net *n = image.nets[last_index];
+            gerber_net *n = nets[last_index];
 
             if(n->interpolation_method == interpolation_region_end) {
                 break;
@@ -2606,8 +2891,6 @@ namespace gerber_lib
                 case interpolation_linear: {
                     if(n->start.x != n->end.x || n->start.y != n->end.y) {
                         elements.emplace_back(n->start, n->end);
-                        //} else {
-                        //    LOG_DEBUG("IGNORED empty edge at index {} (line {})", last_index, n->line_number);
                     }
                 } break;
 
@@ -2629,7 +2912,8 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees) const
+    gerber_error_code gerber_file::fill_polygon(gerber_draw_interface &drawer, gerber_net *net, double diameter, int num_sides, double angle_degrees,
+                                                double hole_diameter) const
     {
         if(num_sides < 3 || num_sides > 12 || diameter <= 0.0) {
             return error_bad_parameter_count;
@@ -2643,9 +2927,20 @@ namespace gerber_lib
             pts.emplace_back(net->end.x + cos(a) * radius, net->end.y + sin(a) * radius);
         }
         std::vector<gerber_draw_element> elements;
-        elements.reserve(static_cast<size_t>(num_sides));
+        elements.reserve(static_cast<size_t>(num_sides) + 4);
         for(int i = 0; i < num_sides; ++i) {
             elements.emplace_back(pts[i], pts[(i + 1) % num_sides]);
+        }
+        double hr = hole_diameter / 2.0;
+        if(hr > 0.0) {
+            if(hr >= radius) {
+                return ok;
+            }
+            // Transparent circular hole via zero-width bridge cut from pts[0] along start_rad
+            vec2d hole_pt{ net->end.x + cos(start_rad) * hr, net->end.y + sin(start_rad) * hr };
+            elements.emplace_back(pts[0], hole_pt);
+            elements.emplace_back(net->end, angle_degrees + 360.0, angle_degrees, hr);
+            elements.emplace_back(hole_pt, pts[0]);
         }
         return drawer.fill_elements(elements.data(), elements.size(), net->level->polarity, net);
     }
@@ -2690,12 +2985,166 @@ namespace gerber_lib
 
             case aperture_type_macro_moire: {
                 FAIL_IF(m->parameters.size() < moire_num_parameters, error_bad_parameter_count);
-                // moire
+                gerber_polarity polarity = resolve_polarity(1.0);
+                double cx = m->parameters[moire_centre_x];
+                double cy = m->parameters[moire_centre_y];
+                double outer_d = m->parameters[moire_outside_diameter];
+                double ring_w = m->parameters[moire_circle_line_width];
+                double gap_w = m->parameters[moire_gap_width];
+                int max_rings = std::clamp(static_cast<int>(m->parameters[moire_number_of_circles]), 0, 100);
+                double cross_w = m->parameters[moire_crosshair_line_width];
+                double cross_len = m->parameters[moire_crosshair_length];
+                double rotation = m->parameters[moire_rotation];
+
+                matrix mat = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
+                vec2d center = transform_point(mat, { cx, cy });
+
+                // Concentric rings
+                double outer_r = outer_d / 2.0;
+                double pitch = ring_w + gap_w;
+                if(outer_r > 0.0 && ring_w > 0.0 && pitch > 0.0) {
+                    for(int ring = 0; ring < max_rings; ++ring) {
+                        double r_out = outer_r - ring * pitch;
+                        if(r_out <= 0.0) {
+                            break;
+                        }
+                        double r_in = r_out - ring_w;
+                        if(r_in <= 0.0) {
+                            gerber_error_code err = ok;
+                            if(drawer.draw_analytic_circle(center, r_out, polarity, net, err)) {
+                                CHECK(err);
+                            } else {
+                                gerber_draw_element e(center, 0.0, 360.0, r_out);
+                                CHECK(drawer.fill_elements(&e, 1, polarity, net));
+                            }
+                            break;
+                        } else {
+                            gerber_error_code err = ok;
+                            if(drawer.draw_analytic_arc(center, 0.5 * (r_out + r_in), 0.0, 360.0, 0.5 * (r_out - r_in), polarity, net, err)) {
+                                CHECK(err);
+                            } else {
+                                gerber_draw_element el[4] = {
+                                    gerber_draw_element(center, 0.0, 360.0, r_out),
+                                    gerber_draw_element({ center.x + r_out, center.y }, { center.x + r_in, center.y }),
+                                    gerber_draw_element(center, 360.0, 0.0, r_in),
+                                    gerber_draw_element({ center.x + r_in, center.y }, { center.x + r_out, center.y }),
+                                };
+                                CHECK(drawer.fill_elements(el, 4, polarity, net));
+                            }
+                        }
+                    }
+                }
+
+                // Crosshair bars (horizontal & vertical in local frame, rotated by rotation around macro origin)
+                if(cross_w > 0.0 && cross_len > 0.0) {
+                    auto emit_bar = [&](double bw, double bh) -> gerber_error_code {
+                        double hw = bw * 0.5;
+                        double hh = bh * 0.5;
+                        vec2d p0 = transform_point(mat, { cx - hw, cy - hh });
+                        vec2d p1 = transform_point(mat, { cx + hw, cy - hh });
+                        vec2d p2 = transform_point(mat, { cx + hw, cy + hh });
+                        vec2d p3 = transform_point(mat, { cx - hw, cy + hh });
+                        gerber_draw_element el[4] = {
+                            gerber_draw_element(p0, p1),
+                            gerber_draw_element(p1, p2),
+                            gerber_draw_element(p2, p3),
+                            gerber_draw_element(p3, p0),
+                        };
+                        return drawer.fill_elements(el, 4, polarity, net);
+                    };
+                    CHECK(emit_bar(cross_len, cross_w));
+                    CHECK(emit_bar(cross_w, cross_len));
+                }
             } break;
 
             case aperture_type_macro_thermal: {
                 FAIL_IF(m->parameters.size() < thermal_num_parameters, error_bad_parameter_count);
-                // thermal
+                gerber_polarity polarity = resolve_polarity(1.0);
+                double cx = m->parameters[thermal_centre_x];
+                double cy = m->parameters[thermal_centre_y];
+                double r_out = m->parameters[thermal_outside_diameter] * 0.5;
+                double r_in = m->parameters[thermal_inside_diameter] * 0.5;
+                double half_gap = m->parameters[thermal_crosshair_line_width] * 0.5;
+                double rotation = m->parameters[thermal_rotation];
+
+                if(r_out <= 0.0 || r_out <= r_in || half_gap < 0.0) {
+                    break;
+                }
+
+                matrix mat = matrix::multiply(matrix::rotate(rotation), matrix::translate(net->end));
+                vec2d center = transform_point(mat, { cx, cy });
+
+                if(half_gap <= 1e-9) {
+                    // Zero gap -> solid ring
+                    if(r_in <= 0.0) {
+                        gerber_error_code err = ok;
+                        if(drawer.draw_analytic_circle(center, r_out, polarity, net, err)) {
+                            CHECK(err);
+                        } else {
+                            gerber_draw_element e(center, 0.0, 360.0, r_out);
+                            CHECK(drawer.fill_elements(&e, 1, polarity, net));
+                        }
+                    } else {
+                        gerber_error_code err = ok;
+                        if(drawer.draw_analytic_arc(center, 0.5 * (r_out + r_in), 0.0, 360.0, 0.5 * (r_out - r_in), polarity, net, err)) {
+                            CHECK(err);
+                        } else {
+                            gerber_draw_element el[4] = {
+                                gerber_draw_element(center, 0.0, 360.0, r_out),
+                                gerber_draw_element({ center.x + r_out, center.y }, { center.x + r_in, center.y }),
+                                gerber_draw_element(center, 360.0, 0.0, r_in),
+                                gerber_draw_element({ center.x + r_in, center.y }, { center.x + r_out, center.y }),
+                            };
+                            CHECK(drawer.fill_elements(el, 4, polarity, net));
+                        }
+                    }
+                    break;
+                }
+
+                // Gap cuts 4 symmetric annular quadrants (only exists if outer circle extends past gap corner (h,h))
+                if(half_gap >= r_out * std::sqrt(0.5)) {
+                    break;
+                }
+                double alpha_out = std::asin(std::clamp(half_gap / r_out, 0.0, 1.0));
+                double a_out0_deg = rad_2_deg(alpha_out);
+                double a_out1_deg = 90.0 - a_out0_deg;
+
+                bool has_inner_arc = (r_in > 0.0 && half_gap < r_in * std::sqrt(0.5));
+                double a_in0_deg = has_inner_arc ? rad_2_deg(std::asin(std::clamp(half_gap / r_in, 0.0, 1.0))) : 45.0;
+                double a_in1_deg = 90.0 - a_in0_deg;
+
+                for(int q = 0; q < 4; ++q) {
+                    double base_deg = rotation + q * 90.0;
+                    double o0 = base_deg + a_out0_deg;
+                    double o1 = base_deg + a_out1_deg;
+                    vec2d p_out0{ center.x + std::cos(deg_2_rad(o0)) * r_out, center.y + std::sin(deg_2_rad(o0)) * r_out };
+                    vec2d p_out1{ center.x + std::cos(deg_2_rad(o1)) * r_out, center.y + std::sin(deg_2_rad(o1)) * r_out };
+
+                    if(has_inner_arc) {
+                        double i0 = base_deg + a_in0_deg;
+                        double i1 = base_deg + a_in1_deg;
+                        vec2d p_in0{ center.x + std::cos(deg_2_rad(i0)) * r_in, center.y + std::sin(deg_2_rad(i0)) * r_in };
+                        vec2d p_in1{ center.x + std::cos(deg_2_rad(i1)) * r_in, center.y + std::sin(deg_2_rad(i1)) * r_in };
+                        gerber_draw_element el[4] = {
+                            gerber_draw_element(center, o0, o1, r_out),
+                            gerber_draw_element(p_out1, p_in1),
+                            gerber_draw_element(center, i1, i0, r_in),
+                            gerber_draw_element(p_in0, p_out0),
+                        };
+                        CHECK(drawer.fill_elements(el, 4, polarity, net));
+                    } else {
+                        // Gap lines meet at corner (half_gap, half_gap) inside quadrant q
+                        double corner_rad = deg_2_rad(base_deg + 45.0);
+                        double corner_dist = half_gap * std::sqrt(2.0);
+                        vec2d corner{ center.x + std::cos(corner_rad) * corner_dist, center.y + std::sin(corner_rad) * corner_dist };
+                        gerber_draw_element el[3] = {
+                            gerber_draw_element(center, o0, o1, r_out),
+                            gerber_draw_element(p_out1, corner),
+                            gerber_draw_element(corner, p_out0),
+                        };
+                        CHECK(drawer.fill_elements(el, 3, polarity, net));
+                    }
+                }
             } break;
 
             case aperture_type_macro_outline: {
@@ -2883,8 +3332,25 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius) const
+    gerber_error_code gerber_file::draw_circle(gerber_draw_interface &drawer, gerber_net *net, vec2d const &pos, double radius, double hole_diameter) const
     {
+        double hr = hole_diameter / 2.0;
+        if(hr > 0.0) {
+            if(hr >= radius) {
+                return ok;
+            }
+            gerber_error_code err = ok;
+            if(drawer.draw_analytic_arc(pos, 0.5 * (radius + hr), 0.0, 360.0, 0.5 * (radius - hr), net->level->polarity, net, err)) {
+                return err;
+            }
+            gerber_draw_element el[4] = {
+                gerber_draw_element(pos, 0.0, 360.0, radius),
+                gerber_draw_element({ pos.x + radius, pos.y }, { pos.x + hr, pos.y }),
+                gerber_draw_element(pos, 360.0, 0.0, hr),
+                gerber_draw_element({ pos.x + hr, pos.y }, { pos.x + radius, pos.y }),
+            };
+            return drawer.fill_elements(el, 4, net->level->polarity, net);
+        }
         gerber_error_code err = ok;
         if(drawer.draw_analytic_circle(pos, radius, net->level->polarity, net, err)) {
             return err;
@@ -3010,20 +3476,55 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::draw_capsule(gerber_draw_interface &drawer, gerber_net *net, double width, double height) const
+    gerber_error_code gerber_file::draw_capsule(gerber_draw_interface &drawer, gerber_net *net, double width, double height, double hole_diameter) const
     {
         vec2d const &center = net->end;
-        gerber_draw_element el[4];
-
         double w2 = width / 2;
         double h2 = height / 2;
+        double hr = hole_diameter / 2.0;
 
         vec2d tl1{ center.x - w2, center.y - h2 };
         vec2d br1{ center.x + w2, center.y + h2 };
 
         if(fabs(width - height) < 1e-6) {
-            return draw_circle(drawer, net, center, w2);
+            return draw_circle(drawer, net, center, w2, hole_diameter);
         }
+        if(hr > 0.0) {
+            if(hr >= std::min(w2, h2)) {
+                return ok;
+            }
+            std::vector<gerber_draw_element> el;
+            el.reserve(8);
+            if(width > height) {
+                vec2d tl2{ tl1.x + h2, tl1.y };
+                vec2d br2{ br1.x - h2, br1.y };
+                vec2d right_mid{ center.x + w2, center.y };
+                vec2d hole_pt{ center.x + hr, center.y };
+                el.emplace_back(vec2d{ br2.x, center.y }, 0.0, 90.0, h2);
+                el.emplace_back(br2, vec2d{ tl2.x, br1.y });
+                el.emplace_back(vec2d{ tl2.x, center.y }, 90.0, 270.0, h2);
+                el.emplace_back(tl2, vec2d{ br2.x, tl1.y });
+                el.emplace_back(vec2d{ br2.x, center.y }, 270.0, 360.0, h2);
+                el.emplace_back(right_mid, hole_pt);
+                el.emplace_back(center, 360.0, 0.0, hr);
+                el.emplace_back(hole_pt, right_mid);
+            } else {
+                vec2d tl2{ tl1.x, tl1.y + w2 };
+                vec2d br2{ br1.x, br1.y - w2 };
+                vec2d right_mid{ center.x + w2, center.y };
+                vec2d hole_pt{ center.x + hr, center.y };
+                el.emplace_back(right_mid, br2);
+                el.emplace_back(vec2d{ center.x, br2.y }, 0.0, 180.0, w2);
+                el.emplace_back(vec2d{ tl2.x, br2.y }, tl2);
+                el.emplace_back(vec2d{ center.x, tl2.y }, 180.0, 360.0, w2);
+                el.emplace_back(vec2d{ br2.x, tl2.y }, right_mid);
+                el.emplace_back(right_mid, hole_pt);
+                el.emplace_back(center, 360.0, 0.0, hr);
+                el.emplace_back(hole_pt, right_mid);
+            }
+            return drawer.fill_elements(el.data(), el.size(), net->level->polarity, net);
+        }
+        gerber_draw_element el[4];
         if(width > height) {
             vec2d tl2{ tl1.x + h2, tl1.y };
             vec2d br2{ br1.x - h2, br1.y };
@@ -3052,11 +3553,31 @@ namespace gerber_lib
 
     //////////////////////////////////////////////////////////////////////
 
-    gerber_error_code gerber_file::draw_rectangle(gerber_draw_interface &drawer, gerber_net *net, rect const &draw_rect) const
+    gerber_error_code gerber_file::draw_rectangle(gerber_draw_interface &drawer, gerber_net *net, rect const &draw_rect, double hole_diameter) const
     {
         rect r = { draw_rect.min_pos.add(net->end), draw_rect.max_pos.add(net->end) };
         vec2d bottom_right = vec2d{ r.max_pos.x, r.min_pos.y };
         vec2d top_left = vec2d{ r.min_pos.x, r.max_pos.y };
+        double hr = hole_diameter / 2.0;
+        if(hr > 0.0) {
+            if(hr >= std::min(r.width(), r.height()) * 0.5) {
+                return ok;
+            }
+            vec2d center = r.center();
+            vec2d right_mid{ r.max_pos.x, center.y };
+            vec2d hole_pt{ center.x + hr, center.y };
+            gerber_draw_element el[8] = {
+                gerber_draw_element(right_mid, r.max_pos),
+                gerber_draw_element(r.max_pos, top_left),
+                gerber_draw_element(top_left, r.min_pos),
+                gerber_draw_element(r.min_pos, bottom_right),
+                gerber_draw_element(bottom_right, right_mid),
+                gerber_draw_element(right_mid, hole_pt),
+                gerber_draw_element(center, 360.0, 0.0, hr),
+                gerber_draw_element(hole_pt, right_mid),
+            };
+            return drawer.fill_elements(el, 8, net->level->polarity, net);
+        }
         gerber_draw_element el[4];
         el[0] = gerber_draw_element(r.min_pos, bottom_right);
         el[1] = gerber_draw_element(bottom_right, r.max_pos);
@@ -3110,7 +3631,7 @@ namespace gerber_lib
             // draw the region
             case interpolation_region_start: {
 
-                CHECK(fill_region_path(drawer, net_index, net->level->polarity));
+                CHECK(fill_region_path(drawer, image.nets, net_index, net->level->polarity));
 
             } break;
 
@@ -3172,15 +3693,26 @@ namespace gerber_lib
 
     gerber_error_code gerber_file::draw(gerber_draw_interface &drawer) const
     {
+        return draw_nets(drawer, image.nets, 0);
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
+    gerber_error_code gerber_file::draw_nets(gerber_draw_interface &drawer, std::vector<gerber_net *> const &nets, int depth) const
+    {
+        constexpr int max_block_draw_depth = 16;
+        if(depth > max_block_draw_depth) {
+            LOG_ERROR("Block aperture recursion depth exceeded {}", max_block_draw_depth);
+            return error_out_of_range;
+        }
+
         auto should_hide = [=](gerber_hide_elements h) { return (static_cast<int>(h) & hide_elements) != 0; };
 
-        // to skip a region block
-
-        auto next_net_index = [this](size_t cur_index) {
-            gerber_net *n = image.nets[cur_index];
+        auto next_net_index = [&nets](size_t cur_index) {
+            gerber_net *n = nets[cur_index];
             if(n->interpolation_method == interpolation_region_start) {
-                while(cur_index < image.nets.size()) {
-                    if(image.nets[cur_index]->interpolation_method == interpolation_region_end) {
+                while(cur_index < nets.size()) {
+                    if(nets[cur_index]->interpolation_method == interpolation_region_end) {
                         break;
                     }
                     cur_index += 1;
@@ -3189,127 +3721,102 @@ namespace gerber_lib
             return cur_index + 1;
         };
 
-        size_t num_nets = image.nets.size();
-        double percent = 0;
-
-        gerber_timer timer;
-        gerber_timer interim_timer;
-
-        if(drawer.show_progress) {
-            LOG_VERBOSE("DRAW BEGINS, {} nets", num_nets);
-            timer.reset();
-            interim_timer.reset();
-        }
-
-        for(size_t net_index = 0; net_index < image.nets.size(); net_index = next_net_index(net_index)) {
-
-            if(drawer.show_progress) {
-                double new_percent = net_index * 100.0 / num_nets;
-                if(new_percent - percent >= 1 || interim_timer.elapsed_seconds() > 1) {
-                    LOG_VERBOSE("{:5.2f}% ({} of {} nets)", new_percent, net_index, num_nets);
-                    percent = new_percent;
-                    interim_timer.reset();
-                }
-            }
-
-            gerber_net *net = image.nets[net_index];
+        auto draw_single_net = [&](gerber_draw_interface &target_drawer, size_t net_index) -> gerber_error_code {
+            gerber_net *net = nets[net_index];
 
             if(net->level == nullptr) {
                 LOG_ERROR("NO LEVEL for net at index {}!?", net_index);
-                continue;
+                return ok;
             }
-
-            if(net->hidden) {
-                continue;
-            }
-
-            if(net->aperture_state == aperture_state_off) {
-                continue;
+            if(net->hidden || net->aperture_state == aperture_state_off) {
+                return ok;
             }
 
             gerber_aperture *aperture{ nullptr };
             map_get_if_found(image.apertures, net->aperture, &aperture);
 
-            // LOG_DEBUG("Interpolation: {}", n->interpolation_method);
-
             switch(net->interpolation_method) {
 
-            // draw the region
             case interpolation_region_start: {
-
                 if(!should_hide(hide_element_outlines)) {
-                    CHECK(fill_region_path(drawer, net_index, net->level->polarity));
+                    CHECK(fill_region_path(target_drawer, nets, net_index, net->level->polarity));
                 }
-
             } break;
 
             default:
-
                 if(aperture != nullptr) {
-
-                    // LOG_DEBUG("Aperture type: {}, aperture state: {}", aperture->aperture_type, n->aperture_state);
-
                     switch(net->aperture_state) {
 
                     case aperture_state_off:
                         break;
 
-                    // flash the aperture
                     case aperture_state_flash: {
+                        if(aperture->aperture_type == aperture_type_block) {
+                            matrix m = (net->net_state != nullptr) ? make_object_linear_matrix(*net->net_state) : matrix::identity();
+                            m = matrix::multiply(m, matrix::translate(net->end));
+                            bool flip_pol = (net->level->polarity == polarity_clear);
+                            transform_draw_adapter adapter(target_drawer, m, flip_pol, net);
+                            CHECK(draw_nets(adapter, aperture->block_nets, depth + 1));
+                            break;
+                        }
+
+                        // Apply Gerber X2 %LM/%LR/%LS object transforms around net->end for standard & macro flashes
+                        std::unique_ptr<transform_draw_adapter> obj_adapter;
+                        gerber_draw_interface *flash_drawer = &target_drawer;
+                        if(has_object_transform(net->net_state)) {
+                            matrix m = matrix::translate(net->end.negate());
+                            m = matrix::multiply(m, make_object_linear_matrix(*net->net_state));
+                            m = matrix::multiply(m, matrix::translate(net->end));
+                            obj_adapter = std::make_unique<transform_draw_adapter>(target_drawer, m, false, nullptr);
+                            flash_drawer = obj_adapter.get();
+                        }
 
                         switch(aperture->aperture_type) {
 
                         case aperture_type_circle: {
-
                             if(!should_hide(hide_element_circles)) {
                                 FAIL_IF(aperture->parameters.size() < 1, error_bad_parameter_count);
-                                double radius = static_cast<float>(aperture->parameters[0]) / 2;
-                                CHECK(draw_circle(drawer, net, net->end, radius));
-                                // DrawAperatureHole(path, p1, p2);
+                                double radius = static_cast<float>(aperture->parameters[0]) / 2.0;
+                                double hole = aperture->parameters.size() >= 2 ? aperture->parameters[1] : 0.0;
+                                CHECK(draw_circle(*flash_drawer, net, net->end, radius, hole));
                             }
                         } break;
 
                         case aperture_type_rectangle: {
-
                             if(!should_hide(hide_element_rectangles)) {
                                 FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
                                 double p0 = static_cast<float>(aperture->parameters[0]);
                                 double p1 = static_cast<float>(aperture->parameters[1]);
-                                rect aperture_rect(-(p0 / 2), -(p1 / 2), p0 / 2, p1 / 2);
-                                CHECK(draw_rectangle(drawer, net, aperture_rect));
-                                // path.AddRectangle(apertureRectangle);
-                                // DrawAperatureHole(path, p2, p3);
+                                double hole = aperture->parameters.size() >= 3 ? aperture->parameters[2] : 0.0;
+                                rect aperture_rect(-(p0 / 2.0), -(p1 / 2.0), p0 / 2.0, p1 / 2.0);
+                                CHECK(draw_rectangle(*flash_drawer, net, aperture_rect, hole));
                             }
                         } break;
 
                         case aperture_type_oval: {
-
                             if(!should_hide(hide_element_ovals)) {
                                 FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
                                 double w = static_cast<float>(aperture->parameters[0]);
                                 double h = static_cast<float>(aperture->parameters[1]);
-                                CHECK(draw_capsule(drawer, net, w, h));
-                                // CreateOblongPath(path, p0, p1);
-                                // DrawAperatureHole(path, p2, p3);
+                                double hole = aperture->parameters.size() >= 3 ? aperture->parameters[2] : 0.0;
+                                CHECK(draw_capsule(*flash_drawer, net, w, h, hole));
                             }
                         } break;
 
                         case aperture_type_polygon: {
-
                             if(!should_hide(hide_element_polygons)) {
                                 FAIL_IF(aperture->parameters.size() < 2, error_bad_parameter_count);
                                 double p0 = aperture->parameters[0];
                                 double p1 = aperture->parameters[1];
                                 double p2 = aperture->parameters.size() >= 3 ? aperture->parameters[2] : 0.0;
-                                CHECK(fill_polygon(drawer, net, p0, static_cast<int>(p1), p2));
-                                // DrawAperatureHole(path, p3, p4);
+                                double hole = aperture->parameters.size() >= 4 ? aperture->parameters[3] : 0.0;
+                                CHECK(fill_polygon(*flash_drawer, net, p0, static_cast<int>(p1), p2, hole));
                             }
                         } break;
 
                         case aperture_type_macro: {
-
                             if(!should_hide(hide_element_macros)) {
-                                CHECK(draw_macro(drawer, net, aperture));
+                                CHECK(draw_macro(*flash_drawer, net, aperture));
                             }
                         } break;
 
@@ -3318,35 +3825,23 @@ namespace gerber_lib
                         }
                     } break;
 
-                    // interpolate the aperture
                     case aperture_state_on:
-
                         switch(net->interpolation_method) {
 
-                        // straight line
                         case interpolation_linear:
                             if(aperture->parameters.size() < 1) {
                                 LOG_ERROR("Missing parameters for linear interpolation!?");
-                            } else {
-                                if(!should_hide(hide_element_lines)) {
-                                    if(aperture->aperture_type != aperture_type_circle) {
-                                        // LOG_DEBUG("{}", aperture->aperture_type);
-                                    }
-                                    CHECK(draw_linear_interpolation(drawer, net, aperture));
-                                }
+                            } else if(!should_hide(hide_element_lines)) {
+                                CHECK(draw_linear_interpolation(target_drawer, net, aperture));
                             }
                             break;
-
-                            // arc
 
                         case interpolation_clockwise_circular:
                         case interpolation_counterclockwise_circular:
                             if(aperture->parameters.size() < 1) {
                                 LOG_ERROR("Missing parameters for arc!?");
-                            } else {
-                                if(!should_hide(hide_element_arcs)) {
-                                    CHECK(draw_arc(drawer, net, aperture->parameters[0]));
-                                }
+                            } else if(!should_hide(hide_element_arcs)) {
+                                CHECK(draw_arc(target_drawer, net, aperture->parameters[0]));
                             }
                             break;
 
@@ -3355,11 +3850,80 @@ namespace gerber_lib
                         }
                         break;
                     }
-                    break;
+                }
+                break;
+            }
+            return ok;
+        };
+
+        size_t num_nets = nets.size();
+        double percent = 0;
+
+        gerber_timer timer;
+        gerber_timer interim_timer;
+
+        if(depth == 0 && drawer.show_progress) {
+            LOG_VERBOSE("DRAW BEGINS, {} nets", num_nets);
+            timer.reset();
+            interim_timer.reset();
+        }
+
+        for(size_t net_index = 0; net_index < num_nets;) {
+
+            if(depth == 0 && drawer.show_progress) {
+                double new_percent = net_index * 100.0 / num_nets;
+                if(new_percent - percent >= 1 || interim_timer.elapsed_seconds() > 1) {
+                    LOG_VERBOSE("{:5.2f}% ({} of {} nets)", new_percent, net_index, num_nets);
+                    percent = new_percent;
+                    interim_timer.reset();
                 }
             }
+
+            gerber_net *net = nets[net_index];
+
+            // Handle Step & Repeat (%SR) block as a whole group in exact painter's order
+            if(net->level != nullptr && net->level->sr_group_id != 0) {
+                int group_id = net->level->sr_group_id;
+                int nx = std::max(1, static_cast<int>(net->level->step_and_repeat.pos.x));
+                int ny = std::max(1, static_cast<int>(net->level->step_and_repeat.pos.y));
+                double dx = net->level->step_and_repeat.distance.x;
+                double dy = net->level->step_and_repeat.distance.y;
+
+                size_t group_end = net_index;
+                while(group_end < num_nets && nets[group_end]->level != nullptr && nets[group_end]->level->sr_group_id == group_id) {
+                    group_end = next_net_index(group_end);
+                }
+
+                constexpr int64_t max_sr_instances = 100000;
+                int64_t total_instances = static_cast<int64_t>(nx) * static_cast<int64_t>(ny);
+                if(total_instances > max_sr_instances) {
+                    LOG_ERROR("Step & repeat count {}x{} exceeds limit {}", nx, ny, max_sr_instances);
+                    return error_out_of_range;
+                }
+
+                for(int ix = 0; ix < nx; ++ix) {
+                    for(int iy = 0; iy < ny; ++iy) {
+                        if(ix == 0 && iy == 0) {
+                            for(size_t k = net_index; k < group_end; k = next_net_index(k)) {
+                                CHECK(draw_single_net(drawer, k));
+                            }
+                        } else {
+                            transform_draw_adapter sr_adapter(drawer, matrix::translate({ ix * dx, iy * dy }), false, nullptr);
+                            for(size_t k = net_index; k < group_end; k = next_net_index(k)) {
+                                CHECK(draw_single_net(sr_adapter, k));
+                            }
+                        }
+                    }
+                }
+                net_index = group_end;
+                continue;
+            }
+
+            CHECK(draw_single_net(drawer, net_index));
+            net_index = next_net_index(net_index);
         }
-        if(drawer.show_progress) {
+
+        if(depth == 0 && drawer.show_progress) {
             LOG_DEBUG("DRAW COMPLETE, {} nets took {} seconds", num_nets, timer.elapsed_seconds());
         }
         return ok;

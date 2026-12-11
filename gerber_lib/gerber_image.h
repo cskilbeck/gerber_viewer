@@ -61,6 +61,7 @@ namespace gerber_lib
         std::map<int, gerber_aperture *> apertures;
         std::vector<gerber_aperture_macro *> aperture_macros;
         std::vector<gerber_net *> nets;
+        std::vector<gerber_net *> *active_nets{ nullptr };
         std::vector<gerber_level *> levels;
         std::vector<gerber_net_state *> net_states;
 

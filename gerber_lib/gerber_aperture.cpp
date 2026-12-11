@@ -11,6 +11,7 @@
 #include "gerber_util.h"
 #include "gerber_reader.h"
 #include "gerber_aperture.h"
+#include "gerber_net.h"
 
 LOG_CONTEXT("aperture", info);
 
@@ -724,6 +725,9 @@ namespace gerber_lib
         case aperture_type_macro: {
             return std::format("Macro");
         }
+        case aperture_type_block: {
+            return std::format("Block");
+        }
         default:
             return std::format("Invalid {} ?", (int)aperture_type);
         }
@@ -737,6 +741,10 @@ namespace gerber_lib
             delete p;
         }
         macro_parameters_list.clear();
+        for(auto n : block_nets) {
+            delete n;
+        }
+        block_nets.clear();
         parameters.clear();
     }
 }    // namespace gerber_lib

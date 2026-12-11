@@ -59,7 +59,11 @@ namespace gerber_lib
     {
         level = new gerber_level(img);
         net_state = new gerber_net_state(img);
-        img->nets.push_back(this);
+        if(img->active_nets != nullptr) {
+            img->active_nets->push_back(this);
+        } else {
+            img->nets.push_back(this);
+        }
     }
 
     //////////////////////////////////////////////////////////////////////
@@ -77,7 +81,11 @@ namespace gerber_lib
         } else {
             net_state = cur_net->net_state;
         }
-        img->nets.push_back(this);
+        if(img->active_nets != nullptr) {
+            img->active_nets->push_back(this);
+        } else {
+            img->nets.push_back(this);
+        }
     }
 
 }    // namespace gerber_lib

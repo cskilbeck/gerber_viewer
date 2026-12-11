@@ -667,7 +667,56 @@ namespace gerber
         e.pick_count += 1;
 
         // 4. Emit exact boundary outlines (straight edges -> line2, circular arc edges -> sdf_outline)
-        for(auto const &s : segs) {
+        // Cancel opposite zero-width bridge edge pairs (A->B and B->A) used for hole cuts so they do not appear in wireframe/outlines.
+        std::vector<uint8_t> skip_outline(segs.size(), 0);
+        {
+            struct straight_ref
+            {
+                size_t index;
+                double mid_x;
+            };
+            std::vector<straight_ref> straights;
+            straights.reserve(segs.size());
+            for(size_t i = 0; i < segs.size(); ++i) {
+                if(!segs[i].is_arc) {
+                    straights.push_back({ i, 0.5 * (segs[i].p0.x + segs[i].p1.x) });
+                }
+            }
+            if(straights.size() >= 2) {
+                std::sort(straights.begin(), straights.end(), [](straight_ref const &a, straight_ref const &b) {
+                    return a.mid_x < b.mid_x;
+                });
+                double constexpr bridge_eps = 1e-6;
+                for(size_t a = 0; a < straights.size(); ++a) {
+                    size_t ia = straights[a].index;
+                    if(skip_outline[ia]) {
+                        continue;
+                    }
+                    contour_segment const &sa = segs[ia];
+                    for(size_t b = a + 1; b < straights.size(); ++b) {
+                        if(straights[b].mid_x - straights[a].mid_x > bridge_eps) {
+                            break;
+                        }
+                        size_t ib = straights[b].index;
+                        if(skip_outline[ib]) {
+                            continue;
+                        }
+                        contour_segment const &sb = segs[ib];
+                        if(std::abs(sa.p0.x - sb.p1.x) <= bridge_eps && std::abs(sa.p0.y - sb.p1.y) <= bridge_eps &&
+                           std::abs(sa.p1.x - sb.p0.x) <= bridge_eps && std::abs(sa.p1.y - sb.p0.y) <= bridge_eps) {
+                            skip_outline[ia] = 1;
+                            skip_outline[ib] = 1;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        for(size_t i = 0; i < segs.size(); ++i) {
+            if(skip_outline[i]) {
+                continue;
+            }
+            auto const &s = segs[i];
             if(!s.is_arc) {
                 uint32_t v0 = static_cast<uint32_t>(outline_vertices.size());
                 outline_vertices.emplace_back(static_cast<float>(s.p0.x), static_cast<float>(s.p0.y));
@@ -842,7 +891,7 @@ namespace gerber
         for(auto const &e : entities) {
             int id = e.entity_id();
             if(id >= 0 && static_cast<size_t>(id) < entity_flags.size()) {
-                entity_flags[id] = static_cast<uint8_t>(e.flags);
+                entity_flags[id] |= static_cast<uint8_t>(e.flags);
             }
         }
     }

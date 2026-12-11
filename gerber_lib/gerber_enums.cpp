@@ -28,6 +28,7 @@ namespace gerber_lib::gerber_enum_names
         { aperture_type_macro_line20, "macro_line20" },
         { aperture_type_macro_line21, "macro_line21" },
         { aperture_type_macro_line22, "macro_line22" },
+        { aperture_type_block, "block" },
     })
 
     //////////////////////////////////////////////////////////////////////

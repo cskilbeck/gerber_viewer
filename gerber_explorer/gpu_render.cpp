@@ -170,20 +170,21 @@ void gerber_explorer::gpu_render()
             continue;
         }
 
-        // Sync entity flags CPU-side (without GL upload), then upload to GPU buffer
+        // Sync entity flags CPU-side (OR across multiple tesselator_entity instances sharing an entity_id, e.g. %SR), then upload to GPU buffer
         {
-            bool flags_changed = false;
-            for(auto const &e : layer.drawer->entities) {
-                int id = e.entity_id();
-                if(id >= 0 && id < (int)layer.drawer->entity_flags.size()) {
-                    if(layer.drawer->entity_flags[id] != (uint8_t)e.flags) {
-                        layer.drawer->entity_flags[id] = (uint8_t)e.flags;
-                        flags_changed = true;
+            size_t const flag_count = layer.drawer->entity_flags.size();
+            if(flag_count > 0) {
+                std::vector<uint8_t> merged_flags(flag_count, 0);
+                for(auto const &e : layer.drawer->entities) {
+                    int id = e.entity_id();
+                    if(id >= 0 && static_cast<size_t>(id) < flag_count) {
+                        merged_flags[static_cast<size_t>(id)] |= static_cast<uint8_t>(e.flags);
                     }
                 }
-            }
-            if(flags_changed) {
-                layer.gpu_resources.update_flags(gpu_dev, *layer.drawer);
+                if(memcmp(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count) != 0) {
+                    memcpy(layer.drawer->entity_flags.data(), merged_flags.data(), flag_count);
+                    layer.gpu_resources.update_flags(gpu_dev, *layer.drawer);
+                }
             }
         }
 

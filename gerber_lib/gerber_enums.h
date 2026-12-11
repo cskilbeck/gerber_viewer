@@ -42,7 +42,8 @@ namespace gerber_lib
         aperture_type_macro_thermal,    // a RS274X thermal macro.
         aperture_type_macro_line20,     // a RS274X line (code 20) macro.
         aperture_type_macro_line21,     // a RS274X line (code 21) macro.
-        aperture_type_macro_line22      // a RS274X line (code 22) macro.
+        aperture_type_macro_line22,     // a RS274X line (code 22) macro.
+        aperture_type_block             // a Gerber X2 block aperture (%AB).
     };
 
     //////////////////////////////////////////////////////////////////////

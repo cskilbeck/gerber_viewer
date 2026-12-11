@@ -25,6 +25,11 @@ namespace gerber_lib
         vec2d offset{ 0.0, 0.0 };
         vec2d scale{ 1.0, 1.0 };
 
+        // Gerber X2 object transformations (%LM, %LR, %LS)
+        gerber_mirror_state object_mirror{ mirror_state_none };
+        double object_rotation{ 0.0 };
+        double object_scale{ 1.0 };
+
         std::string to_string() const;
 
         gerber_net_state() = default;

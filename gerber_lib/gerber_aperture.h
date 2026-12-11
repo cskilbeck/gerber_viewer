@@ -2,9 +2,11 @@
 
 #pragma once
 
+#include <cfloat>
 #include <string>
 #include <vector>
 
+#include "gerber_2d.h"
 #include "gerber_error.h"
 #include "gerber_enums.h"
 #include "gerber_util.h"
@@ -13,6 +15,7 @@ namespace gerber_lib
 {
     struct gerber_reader;
     struct gerber_macro_parameters;
+    struct gerber_net;
 
     static constexpr int max_num_aperture_parameters = 102;
 
@@ -95,6 +98,8 @@ namespace gerber_lib
         gerber_unit unit{ unit_unspecified };
         int aperture_number{};
         std::vector<gerber_macro_parameters *> macro_parameters_list;
+        std::vector<gerber_net *> block_nets;
+        rect block_bounds{ DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
 
         std::string to_string() const
         {

@@ -33,6 +33,7 @@ namespace gerber_lib
             delete n;
         }
         nets.clear();
+        active_nets = nullptr;
 
         for(auto l : levels) {
             delete l;

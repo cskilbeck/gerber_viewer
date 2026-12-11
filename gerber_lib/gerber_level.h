@@ -53,6 +53,7 @@ namespace gerber_lib
     {
         gerber_knockout knockout{};
         gerber_step_and_repeat step_and_repeat{};
+        int sr_group_id{ 0 };
         gerber_polarity polarity{};
         std::string name;
 

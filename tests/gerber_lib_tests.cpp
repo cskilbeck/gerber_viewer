@@ -647,6 +647,418 @@ namespace
 
     //////////////////////////////////////////////////////////////////////
 
+    void test_standard_aperture_holes()
+    {
+        struct hole_inspector : gerber_draw_interface
+        {
+            size_t dark_contours{ 0 };
+            size_t clear_calls{ 0 };
+            size_t analytic_rings{ 0 };
+            double last_ring_radius{ 0.0 };
+            double last_ring_width{ 0.0 };
+            std::vector<double> arc_radii;
+            rect drawn_bounds{ DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+            size_t non_finite{ 0 };
+            bool use_analytic{ false };
+
+            void set_gerber(gerber_file *) override
+            {
+            }
+
+            bool draw_analytic_arc(vec2d const &, double radius, double start_deg, double end_deg, double width, gerber_polarity pol, gerber_net *, gerber_error_code &err) override
+            {
+                if(!use_analytic) {
+                    return false;
+                }
+                err = ok;
+                if(pol == polarity_clear) {
+                    ++clear_calls;
+                }
+                if(std::abs(end_deg - start_deg) >= 359.0) {
+                    ++analytic_rings;
+                    last_ring_radius = radius;
+                    last_ring_width = width;
+                }
+                return true;
+            }
+
+            gerber_error_code fill_elements(gerber_draw_element const *elements, size_t num_elements, gerber_polarity pol, gerber_net *) override
+            {
+                if(pol == polarity_clear) {
+                    ++clear_calls;
+                } else {
+                    ++dark_contours;
+                }
+                for(size_t i = 0; i < num_elements; ++i) {
+                    auto const &el = elements[i];
+                    if(el.draw_element_type == draw_element_line) {
+                        if(!std::isfinite(el.line.start.x) || !std::isfinite(el.line.start.y) ||
+                           !std::isfinite(el.line.end.x) || !std::isfinite(el.line.end.y)) {
+                            ++non_finite;
+                        } else {
+                            drawn_bounds.expand_to_contain(el.line.start);
+                            drawn_bounds.expand_to_contain(el.line.end);
+                        }
+                    } else if(el.draw_element_type == draw_element_arc) {
+                        if(!std::isfinite(el.arc.center.x) || !std::isfinite(el.arc.center.y) ||
+                           !std::isfinite(el.arc.radius) || !std::isfinite(el.arc.start_degrees) || !std::isfinite(el.arc.end_degrees)) {
+                            ++non_finite;
+                        } else {
+                            arc_radii.push_back(el.arc.radius);
+                            rect r = get_arc_extents(el.arc.center, el.arc.radius, el.arc.start_degrees, el.arc.end_degrees);
+                            drawn_bounds.expand_to_contain(r.min_pos);
+                            drawn_bounds.expand_to_contain(r.max_pos);
+                        }
+                    }
+                }
+                return ok;
+            }
+        };
+
+        auto has_arc_radius = [](std::vector<double> const &radii, double target) {
+            return std::any_of(radii.begin(), radii.end(), [target](double r) { return approx_eq(r, target, 1e-3); });
+        };
+
+        // Circle with hole: OD=4.0, hole=2.0 -> mean radius 1.5, ring width 1.0, transparent (no clear calls)
+        char const *circle_hole_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,4.0X2.0*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(circle_hole_gbr, std::strlen(circle_hole_gbr)) == ok);
+
+            hole_inspector analytic;
+            analytic.use_analytic = true;
+            EXPECT(f.draw(analytic) == ok);
+            EXPECT(analytic.analytic_rings == 1);
+            EXPECT(analytic.clear_calls == 0);
+            EXPECT(approx_eq(analytic.last_ring_radius, 1.5, 1e-3));
+            EXPECT(approx_eq(analytic.last_ring_width, 0.5, 1e-3));    // draw_analytic_arc takes half_width = (r_out - r_in) / 2
+
+            hole_inspector fallback;
+            EXPECT(f.draw(fallback) == ok);
+            EXPECT(fallback.dark_contours == 1);
+            EXPECT(fallback.clear_calls == 0);
+            EXPECT(fallback.non_finite == 0);
+            EXPECT(has_arc_radius(fallback.arc_radii, 2.0));
+            EXPECT(has_arc_radius(fallback.arc_radii, 1.0));
+        }
+
+        // Rectangle with hole: 4.0 x 3.0, hole=1.0 (radius 0.5)
+        char const *rect_hole_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD11R,4.0X3.0X1.0*%\n"
+            "D11*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(rect_hole_gbr, std::strlen(rect_hole_gbr)) == ok);
+            hole_inspector hi;
+            EXPECT(f.draw(hi) == ok);
+            EXPECT(hi.dark_contours == 1);
+            EXPECT(hi.clear_calls == 0);
+            EXPECT(hi.non_finite == 0);
+            EXPECT(approx_eq(hi.drawn_bounds.width(), 4.0, 1e-3));
+            EXPECT(approx_eq(hi.drawn_bounds.height(), 3.0, 1e-3));
+            EXPECT(has_arc_radius(hi.arc_radii, 0.5));
+        }
+
+        // Obround with hole: 5.0 x 2.0, hole=0.8 (radius 0.4)
+        char const *obround_hole_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD12O,5.0X2.0X0.8*%\n"
+            "D12*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(obround_hole_gbr, std::strlen(obround_hole_gbr)) == ok);
+            hole_inspector hi;
+            EXPECT(f.draw(hi) == ok);
+            EXPECT(hi.dark_contours == 1);
+            EXPECT(hi.clear_calls == 0);
+            EXPECT(hi.non_finite == 0);
+            EXPECT(approx_eq(hi.drawn_bounds.width(), 5.0, 1e-3));
+            EXPECT(approx_eq(hi.drawn_bounds.height(), 2.0, 1e-3));
+            EXPECT(has_arc_radius(hi.arc_radii, 0.4));
+        }
+
+        // Polygon with hole: OD=4.0, 6 sides, rot=0, hole=1.0 (radius 0.5)
+        char const *poly_hole_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD13P,4.0X6X0X1.0*%\n"
+            "D13*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(poly_hole_gbr, std::strlen(poly_hole_gbr)) == ok);
+            hole_inspector hi;
+            EXPECT(f.draw(hi) == ok);
+            EXPECT(hi.dark_contours == 1);
+            EXPECT(hi.clear_calls == 0);
+            EXPECT(hi.non_finite == 0);
+            EXPECT(approx_eq(hi.drawn_bounds.width(), 4.0, 1e-3));
+            EXPECT(has_arc_radius(hi.arc_radii, 0.5));
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
+    void test_macro_moire_and_thermal()
+    {
+        // Macro Moire (primitive 6): 2 rings + 2 crosshairs = 4 contours
+        char const *moire_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%AMMOIRE*\n"
+            "6,0,0,5.0,0.5,0.5,2,0.2,6.0,45*%\n"
+            "%ADD10MOIRE*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(moire_gbr, std::strlen(moire_gbr)) == ok);
+            counting_drawer drawer;
+            EXPECT(f.draw(drawer) == ok);
+            EXPECT(drawer.fill_calls == 4);
+            EXPECT(drawer.non_finite_elements == 0);
+            EXPECT(drawer.drawn_bounds.width() >= 4.9);
+            EXPECT(drawer.drawn_bounds.height() >= 4.9);
+        }
+
+        // Macro Thermal (primitive 7): normal (r_in > half_gap) -> 4 quadrants
+        char const *thermal_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%AMTHERM*\n"
+            "7,0,0,4.0,2.0,0.4,30*%\n"
+            "%ADD10THERM*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(thermal_gbr, std::strlen(thermal_gbr)) == ok);
+            counting_drawer drawer;
+            EXPECT(f.draw(drawer) == ok);
+            EXPECT(drawer.fill_calls == 4);
+            EXPECT(drawer.non_finite_elements == 0);
+            EXPECT(approx_eq(drawer.drawn_bounds.width(), 4.0, 0.1));
+            EXPECT(approx_eq(drawer.drawn_bounds.height(), 4.0, 0.1));
+        }
+
+        // Macro Thermal edge cases: small inner hole (r_in <= half_gap) and zero gap
+        char const *thermal_edge_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%AMTHSMALL*\n"
+            "7,1.0,0.0,4.0,0.2,0.8,90*%\n"
+            "%AMTHNOGAP*\n"
+            "7,0,0,3.0,1.0,0.0,0*%\n"
+            "%ADD10THSMALL*%\n"
+            "%ADD11THNOGAP*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "D11*\n"
+            "X10000000Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(thermal_edge_gbr, std::strlen(thermal_edge_gbr)) == ok);
+            counting_drawer drawer;
+            EXPECT(f.draw(drawer) == ok);
+            EXPECT(drawer.fill_calls == 5);    // 4 quadrants + 1 unbroken ring
+            EXPECT(drawer.non_finite_elements == 0);
+            // Off-center (1, 0) rotated 90 deg -> centered at (0, 1), OD=4 -> Y in [-1, 3]
+            EXPECT(f.image.info.extent.max_pos.y >= 2.9);
+            EXPECT(drawer.drawn_bounds.max_pos.y >= 2.9);
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
+    void test_step_and_repeat()
+    {
+        // 3x2 grid with I=5.0, J=4.0 of 1.0mm circles at (0,0), then reset %SR*% and flash at (20,0)
+        char const *sr_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,1.0*%\n"
+            "%SRX3Y2I5.0J4.0*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "%SR*%\n"
+            "X20000000Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(sr_gbr, std::strlen(sr_gbr)) == ok);
+            counting_drawer drawer;
+            EXPECT(f.draw(drawer) == ok);
+            EXPECT(drawer.fill_calls == 7);    // 3*2 + 1
+            EXPECT(drawer.non_finite_elements == 0);
+            EXPECT(approx_eq(drawer.drawn_bounds.min_pos.x, -0.5, 0.05));
+            EXPECT(approx_eq(drawer.drawn_bounds.max_pos.x, 20.5, 0.05));
+            EXPECT(approx_eq(drawer.drawn_bounds.min_pos.y, -0.5, 0.05));
+            EXPECT(approx_eq(drawer.drawn_bounds.max_pos.y, 4.5, 0.05));
+            EXPECT(approx_eq(f.image.info.extent.max_pos.y, 4.5, 0.05));
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
+    void test_block_apertures_and_transforms()
+    {
+        struct polarity_recorder : gerber_draw_interface
+        {
+            size_t dark_calls{ 0 };
+            size_t clear_calls{ 0 };
+            size_t non_finite{ 0 };
+            rect drawn_bounds{ DBL_MAX, DBL_MAX, -DBL_MAX, -DBL_MAX };
+            std::vector<double> arc_sweeps;
+
+            void set_gerber(gerber_file *) override
+            {
+            }
+
+            gerber_error_code fill_elements(gerber_draw_element const *elements, size_t num_elements, gerber_polarity pol, gerber_net *) override
+            {
+                if(pol == polarity_clear) {
+                    ++clear_calls;
+                } else {
+                    ++dark_calls;
+                }
+                for(size_t i = 0; i < num_elements; ++i) {
+                    auto const &el = elements[i];
+                    if(el.draw_element_type == draw_element_line) {
+                        if(!std::isfinite(el.line.start.x) || !std::isfinite(el.line.start.y) ||
+                           !std::isfinite(el.line.end.x) || !std::isfinite(el.line.end.y)) {
+                            ++non_finite;
+                        } else {
+                            drawn_bounds.expand_to_contain(el.line.start);
+                            drawn_bounds.expand_to_contain(el.line.end);
+                        }
+                    } else if(el.draw_element_type == draw_element_arc) {
+                        if(!std::isfinite(el.arc.center.x) || !std::isfinite(el.arc.center.y) || !std::isfinite(el.arc.radius)) {
+                            ++non_finite;
+                        } else {
+                            arc_sweeps.push_back(el.arc.end_degrees - el.arc.start_degrees);
+                            rect r = get_arc_extents(el.arc.center, el.arc.radius, el.arc.start_degrees, el.arc.end_degrees);
+                            drawn_bounds.expand_to_contain(r.min_pos);
+                            drawn_bounds.expand_to_contain(r.max_pos);
+                        }
+                    }
+                }
+                return ok;
+            }
+        };
+
+        // Nested %AB blocks + %LM/%LR/%LS + %LPC polarity inversion on block flash
+        char const *nested_block_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,1.0*%\n"
+            "%ABD100*%\n"
+            "%LPD*%\n"
+            "D10*\n"
+            "X2000000Y0D03*\n"
+            "%LPC*%\n"
+            "X0Y0D03*\n"
+            "%AB*%\n"
+            "%ABD101*%\n"
+            "%LPD*%\n"
+            "D100*\n"
+            "X0Y0D03*\n"
+            "%LR90*%\n"
+            "%LS2.0*%\n"
+            "X10000000Y0D03*\n"
+            "%LR0*%\n"
+            "%LS1.0*%\n"
+            "%AB*%\n"
+            "%LPD*%\n"
+            "D101*\n"
+            "X0Y0D03*\n"
+            "%LPC*%\n"
+            "%LMX*%\n"
+            "D100*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(nested_block_gbr, std::strlen(nested_block_gbr)) == ok);
+            polarity_recorder rec;
+            EXPECT(f.draw(rec) == ok);
+            // D101 flashes D100 twice (each has 1 dark + 1 clear -> 2 dark, 2 clear)
+            // Final %LPC flash of D100 flips dark<->clear -> +1 clear, +1 dark => total 3 dark, 3 clear
+            EXPECT(rec.dark_calls == 3);
+            EXPECT(rec.clear_calls == 3);
+            EXPECT(rec.non_finite == 0);
+            // Second D100 inside D101 is rotated 90 deg, scaled 2x at (10, 0):
+            // local (2,0) -> rot90 (0,2) -> scale2 (0,4) -> translate (10,4), radius 1.0 -> max_y = 5.0
+            EXPECT(approx_eq(rec.drawn_bounds.max_pos.y, 5.0, 0.05));
+            // Mirrored X flash of D100 at (0,0): local (2,0) -> (-2,0), radius 0.5 -> min_x = -2.5
+            EXPECT(approx_eq(rec.drawn_bounds.min_pos.x, -2.5, 0.05));
+        }
+
+        // Mirror (%LMX*%) on a block containing a CCW arc must reverse arc sweep to CW and mirror X bounds
+        char const *mirror_arc_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,0.2*%\n"
+            "%ABD100*%\n"
+            "G36*\n"
+            "G75*\n"
+            "X2000000Y0D02*\n"
+            "G03*\n"
+            "X0Y2000000I-2000000J0D01*\n"
+            "G01*\n"
+            "X0Y0D01*\n"
+            "X2000000Y0D01*\n"
+            "G37*\n"
+            "%AB*%\n"
+            "%LMX*%\n"
+            "D100*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(mirror_arc_gbr, std::strlen(mirror_arc_gbr)) == ok);
+            polarity_recorder rec;
+            EXPECT(f.draw(rec) == ok);
+            EXPECT(rec.dark_calls == 1);
+            EXPECT(rec.non_finite == 0);
+            EXPECT(approx_eq(rec.drawn_bounds.min_pos.x, -2.0, 0.05));
+            EXPECT(approx_eq(rec.drawn_bounds.max_pos.x, 0.0, 0.05));
+            EXPECT(!rec.arc_sweeps.empty() && rec.arc_sweeps[0] < 0.0);    // CCW (+90) mirrored -> CW (-90)
+        }
+
+        // Unclosed %AB block at EOF must return an error cleanly
+        char const *unclosed_ab_gbr =
+            "%FSLAX26Y26*%\n"
+            "%MOMM*%\n"
+            "%ADD10C,1.0*%\n"
+            "%ABD100*%\n"
+            "D10*\n"
+            "X0Y0D03*\n"
+            "M02*\n";
+        {
+            gerber_file f;
+            EXPECT(f.parse_memory(unclosed_ab_gbr, std::strlen(unclosed_ab_gbr)) != ok);
+        }
+    }
+
+    //////////////////////////////////////////////////////////////////////
+
     void test_corpus(std::filesystem::path const &corpus_dir)
     {
         std::error_code ec;
@@ -666,23 +1078,12 @@ namespace
         EXPECT(!files.empty());
 
         size_t parsed_ok = 0;
-        size_t expected_unsupported = 0;
         for(auto const &p : files) {
             auto u8 = p.u8string();
             std::string path_str(reinterpret_cast<char const *>(u8.data()), u8.size());
             std::string fname = p.filename().string();
             gerber_file f;
             gerber_error_code err = f.parse_file(path_str.c_str());
-
-            // Known unsupported X2 %AB (aperture block) samples
-            bool const uses_aperture_blocks =
-                (fname == "4-11-6_Block_with_different_orientations.gbr" || fname == "4-6-4_Nested_blocks.gbr");
-            if(uses_aperture_blocks) {
-                EXPECT_MSG(err == error_unsupported_command,
-                           std::format("expected unsupported_command for {}, got {}", fname, get_error_text(err)));
-                ++expected_unsupported;
-                continue;
-            }
 
             EXPECT_MSG(err == ok, std::format("parse_file failed for {}: {}", fname, get_error_text(err)));
             if(err == ok) {
@@ -693,8 +1094,7 @@ namespace
                 EXPECT_MSG(drawer.non_finite_elements == 0, std::format("non-finite elements in {}", fname));
             }
         }
-        std::cout << "Corpus: parsed & drew " << parsed_ok << "/" << (files.size() - expected_unsupported)
-                  << " supported files (" << expected_unsupported << " expected unsupported %AB files)\n";
+        std::cout << "Corpus: parsed & drew " << parsed_ok << "/" << files.size() << " files\n";
     }
 }    // namespace
 
@@ -712,6 +1112,10 @@ int main(int argc, char **argv)
     test_excellon_drill();
     test_misc_utilities();
     test_analytic_hooks();
+    test_standard_aperture_holes();
+    test_macro_moire_and_thermal();
+    test_step_and_repeat();
+    test_block_apertures_and_transforms();
 
     if(argc > 1 && argv[1] != nullptr && argv[1][0] != '\0') {
         test_corpus(std::filesystem::path(argv[1]));
