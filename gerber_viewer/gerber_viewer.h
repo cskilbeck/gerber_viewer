@@ -240,7 +240,7 @@ struct gerber_viewer : gpu_window
     std::vector<int> active_entities;
     int active_entity_index{ 0 };
     gerber::tesselator_entity *active_entity{ nullptr };
-    std::vector<std::string> active_entity_info{};
+    std::vector<std::pair<std::string, std::string>> active_entity_info{};
 
     job_pool pool;
 
@@ -318,6 +318,7 @@ struct gerber_viewer : gpu_window
     void on_window_refresh() override;
     void on_window_focus(int focused) override;
     void on_system_theme_changed() override;
+    void on_display_scale_changed() override;
 
     bool on_init() override;
     void on_render() override;
@@ -346,6 +347,7 @@ struct gerber_viewer : gpu_window
     ui_menu::menu_bar_spec build_menu_spec() const;
     void handle_menu_command(int cmd_id);
     void apply_theme();
+    void apply_language();
     void ui_preferences();
 
     void ui();

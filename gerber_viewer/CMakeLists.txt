@@ -8,8 +8,16 @@ include(${cmrc_SOURCE_DIR}/CMakeRC.cmake)
 cmrc_add_resource_library(my_assets
         WHENCE "${CMAKE_CURRENT_SOURCE_DIR}/assets"
         "assets/icon.png"
-        "assets/Roboto-Medium.ttf"
-        "assets/MaterialSymbols.ttf")
+        "assets/MaterialSymbolsSubset.ttf"
+        "assets/i18n/en.json"
+        "assets/i18n/fr.json"
+        "assets/i18n/de.json"
+        "assets/i18n/es.json"
+        "assets/i18n/nl.json"
+        "assets/i18n/ru.json"
+        "assets/i18n/zh-CN.json"
+        "assets/i18n/ja.json"
+        "assets/i18n/ko.json")
 
 ######################################################################
 ### Compile HLSL shaders at build time
@@ -106,6 +114,10 @@ set(PROJECT_SOURCES
         util.cpp
         ui_theme.h
         ui_theme.cpp
+        ui_fonts.h
+        ui_fonts.cpp
+        i18n.h
+        i18n.cpp
         native_menu.h
         native_menu.cpp
         settings.cpp
@@ -117,7 +129,7 @@ set(PROJECT_SOURCES
 if (WIN32)
     list(APPEND PROJECT_SOURCES resources.rc native_menu_win32.cpp)
 elseif (APPLE)
-    list(APPEND PROJECT_SOURCES native_menu_macos.mm)
+    list(APPEND PROJECT_SOURCES native_menu_macos.mm ui_fonts_macos.mm)
 else ()
     list(APPEND PROJECT_SOURCES native_menu_linux.cpp)
 endif ()
@@ -291,14 +303,14 @@ target_include_directories(${PROJECT} PRIVATE ${CMRC_INCLUDE_DIR})
 target_link_libraries(${PROJECT} PRIVATE gerber_lib third_party my_assets project_options)
 
 if(APPLE)
-    target_link_libraries(${PROJECT} PRIVATE my_shaders_msl "-framework Cocoa")
+    target_link_libraries(${PROJECT} PRIVATE my_shaders_msl "-framework Cocoa" "-framework CoreText")
     target_compile_definitions(${PROJECT} PRIVATE HAS_MSL_SHADERS=1)
 elseif(WIN32)
-    target_link_libraries(${PROJECT} PRIVATE my_shaders_dxil dwmapi)
+    target_link_libraries(${PROJECT} PRIVATE my_shaders_dxil dwmapi shell32 ole32)
     target_compile_definitions(${PROJECT} PRIVATE HAS_DXIL_SHADERS=1)
 else()
     # Linux: Vulkan with SPIR-V
-    target_link_libraries(${PROJECT} PRIVATE my_shaders_spv)
+    target_link_libraries(${PROJECT} PRIVATE my_shaders_spv ${CMAKE_DL_LIBS})
 endif()
 
 target_enable_ipo(${PROJECT})

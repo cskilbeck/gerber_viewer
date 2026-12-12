@@ -81,11 +81,28 @@ namespace ui_menu
         }
     };
 
+    struct macos_menu_labels
+    {
+        std::string about{ "About Gerber Viewer" };
+        std::string settings{ "Settings\xe2\x80\xa6" };
+        std::string hide{ "Hide Gerber Viewer" };
+        std::string hide_others{ "Hide Others" };
+        std::string show_all{ "Show All" };
+        std::string quit{ "Quit Gerber Viewer" };
+        std::string window{ "Window" };
+        std::string minimize{ "Minimize" };
+        std::string zoom{ "Zoom" };
+        std::string bring_all_to_front{ "Bring All to Front" };
+
+        bool operator==(macos_menu_labels const &) const = default;
+    };
+
     struct menu_bar_spec
     {
         std::string app_name;
         int preferences_cmd_id{ 0 };
         int quit_cmd_id{ 0 };
+        macos_menu_labels macos{};
         std::vector<item> menus;
     };
 

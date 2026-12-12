@@ -22,6 +22,7 @@
 #include "gpu_3d_drawer.h"
 #include "gpu_matrix.h"
 #include "gpu_colors.h"
+#include "i18n.h"
 #include "ui_theme.h"
 #include "util.h"
 
@@ -37,9 +38,64 @@ namespace
 
 
 
-    char const *const board_view_names[board_view_num_views] = { "All", "Front", "Back" };
-    char const *const unit_names[2] = { "mm", "inches" };
-    char const *const theme_names[3] = { "System", "Dark", "Light" };
+    char const *const board_view_keys[board_view_num_views] = { "toolbar.side.all", "toolbar.side.front", "toolbar.side.back" };
+    char const *const unit_keys[2] = { "toolbar.units.mm", "toolbar.units.inches" };
+    char const *const theme_keys[3] = { "menu.view.theme.system", "menu.view.theme.dark", "menu.view.theme.light" };
+    char const *const stl_quality_keys[tesselation_quality::num_qualities] = {
+        "prefs.stl_quality.low",
+        "prefs.stl_quality.medium",
+        "prefs.stl_quality.high",
+    };
+
+    char const *localized_stl_quality_name(tesselation_quality_t q)
+    {
+        if(q >= 0 && q < tesselation_quality::num_qualities) {
+            return i18n::tr(stl_quality_keys[q]);
+        }
+        return i18n::tr("layer_type.unknown");
+    }
+
+    char const *localized_layer_type_name(gerber_lib::layer::type_t t)
+    {
+        char const *id = gerber_lib::layer_type_name(t);
+        if(id == nullptr || id[0] == '?') {
+            return i18n::tr("layer_type.unclassified");
+        }
+        std::string key = std::format("layer_type.{}", id);
+        return i18n::tr(key);
+    }
+
+    std::string localized_aperture_description(gerber_lib::gerber_aperture const &ap, double scale, char const *units)
+    {
+        using namespace gerber_lib;
+        switch(ap.aperture_type) {
+        case aperture_type_none:
+            return i18n::tr("info.aperture.none");
+        case aperture_type_circle:
+            if(ap.parameters.empty()) {
+                return i18n::tr("info.aperture.circle");
+            }
+            return i18n::tr_fmt("info.aperture.circle_diameter", ap.parameters[0] * scale, units);
+        case aperture_type_rectangle:
+            if(ap.parameters.size() < 2) {
+                return i18n::tr("info.aperture.rect");
+            }
+            return i18n::tr_fmt("info.aperture.rect_size", ap.parameters[0] * scale, ap.parameters[1] * scale, units);
+        case aperture_type_oval:
+            if(ap.parameters.size() < 2) {
+                return i18n::tr("info.aperture.oval");
+            }
+            return i18n::tr_fmt("info.aperture.oval_size", ap.parameters[0] * scale, ap.parameters[1] * scale, units);
+        case aperture_type_polygon:
+            return i18n::tr("info.aperture.polygon");
+        case aperture_type_macro:
+            return i18n::tr("info.aperture.macro_short");
+        case aperture_type_block:
+            return i18n::tr("info.aperture.block");
+        default:
+            return i18n::tr_fmt("info.aperture.invalid", static_cast<int>(ap.aperture_type));
+        }
+    }
 
     enum menu_cmd_id : int
     {
@@ -68,18 +124,21 @@ namespace
         cmd_theme_system,
         cmd_theme_dark,
         cmd_theme_light,
+        cmd_lang_system = 1100,
+        cmd_lang_base = 1101,    // cmd_lang_base + index into i18n::supported_locales()
     };
 
     void toolbar_separator()
     {
-        ImGui::SameLine(0.0f, 8.0f);
+        float const s = ImGui::GetStyle().FontScaleDpi;
+        ImGui::SameLine(0.0f, 8.0f * s);
         ImVec2 pos = ImGui::GetCursorScreenPos();
         float h = ImGui::GetFrameHeight();
         ImDrawList *dl = ImGui::GetWindowDrawList();
         ImU32 col = ImGui::GetColorU32(ImGuiCol_Border);
-        dl->AddLine(ImVec2(pos.x, pos.y + 3.0f), ImVec2(pos.x, pos.y + h - 3.0f), col, 1.0f);
+        dl->AddLine(ImVec2(pos.x, pos.y + 3.0f * s), ImVec2(pos.x, pos.y + h - 3.0f * s), col, 1.0f);
         ImGui::Dummy(ImVec2(1.0f, h));
-        ImGui::SameLine(0.0f, 8.0f);
+        ImGui::SameLine(0.0f, 8.0f * s);
     }
 
     bool toolbar_toggle_button(char const *label, bool active, char const *tooltip = nullptr)
@@ -877,6 +936,7 @@ void gerber_viewer::load_settings(std::filesystem::path const &path)
         settings.units = (settings.units == settings::units_inch) ? settings::units_inch : settings::units_mm;
         settings.theme = std::clamp(settings.theme, static_cast<int>(settings::theme_system), static_cast<int>(settings::theme_light));
         settings.multisamples = std::clamp(settings.multisamples, 1, 8);
+        apply_language();
         apply_theme();
         window_state.width = settings.window_width;
         window_state.height = settings.window_height;
@@ -1148,7 +1208,9 @@ bool gerber_viewer::on_init()
         settings.multisamples = max_multisamples;
     }
 
+    i18n::init(settings.language);
     apply_theme();
+    request_font_reload(std::string(i18n::current_locale()), current_dark_mode);
     menu_bar.init(window, build_menu_spec(), current_dark_mode, settings.theme);
 
     return true;
@@ -1455,9 +1517,9 @@ void gerber_viewer::set_active_entity(tesselator_entity *entity)
 
     // Entity ID + source line
     if(source_line > 0) {
-        info.push_back(std::format("Entity: {} (line {})", net->entity_id, source_line));
+        info.emplace_back(i18n::tr("info.entity.entity"), i18n::tr_fmt("info.entity.id_with_line", net->entity_id, source_line));
     } else {
-        info.push_back(std::format("Entity: {}", net->entity_id));
+        info.emplace_back(i18n::tr("info.entity.entity"), std::format("{}", net->entity_id));
     }
 
     // Type
@@ -1465,38 +1527,39 @@ void gerber_viewer::set_active_entity(tesselator_entity *entity)
         std::string type_str;
         switch(net->aperture_state) {
         case aperture_state_flash:
-            type_str = "Flash";
+            type_str = i18n::tr("info.entity.type.flash");
             break;
         case aperture_state_on:
             switch(net->interpolation_method) {
-            case interpolation_linear: type_str = "Linear"; break;
-            case interpolation_clockwise_circular: type_str = "Arc CW"; break;
-            case interpolation_counterclockwise_circular: type_str = "Arc CCW"; break;
+            case interpolation_linear: type_str = i18n::tr("info.entity.type.linear"); break;
+            case interpolation_clockwise_circular: type_str = i18n::tr("info.entity.type.arc_cw"); break;
+            case interpolation_counterclockwise_circular: type_str = i18n::tr("info.entity.type.arc_ccw"); break;
             case interpolation_region_start:
-                type_str = std::format("Region ({} points, {} contours)", net->num_region_points, active_entity->num_contours);
+                type_str = i18n::tr_fmt("info.entity.type.region", net->num_region_points, active_entity->num_contours);
                 break;
-            default: type_str = "Draw"; break;
+            default: type_str = i18n::tr("info.entity.type.draw"); break;
             }
             break;
-        case aperture_state_off: type_str = "Move"; break;
+        case aperture_state_off: type_str = i18n::tr("info.entity.type.move"); break;
         }
-        info.push_back(std::format("Type: {}", type_str));
+        info.emplace_back(i18n::tr("info.entity.type"), std::move(type_str));
     }
 
     // Aperture
     if(aperture != nullptr) {
         if(aperture->aperture_type >= aperture_type_macro && aperture->aperture_macro != nullptr) {
-            info.push_back(std::format("Aperture: D{} Macro \"{}\"", net->aperture, aperture->aperture_macro->name));
+            info.emplace_back(i18n::tr("info.entity.aperture"),
+                              i18n::tr_fmt("info.aperture.macro", net->aperture, aperture->aperture_macro->name));
         } else {
-            std::string ap_desc = aperture->get_description(1.0 / scale, units);
-            info.push_back(std::format("Aperture: D{} {}", net->aperture, ap_desc));
+            std::string ap_desc = localized_aperture_description(*aperture, scale, units);
+            info.emplace_back(i18n::tr("info.entity.aperture"), std::format("D{} {}", net->aperture, ap_desc));
         }
     }
 
     // Position/geometry details
     switch(net->aperture_state) {
     case aperture_state_flash:
-        info.push_back(std::format("Position: ({:.4f}, {:.4f}) {}", coord(net->end.x), coord(net->end.y), units));
+        info.emplace_back(i18n::tr("info.entity.position"), std::format("({:.4f}, {:.4f}) {}", coord(net->end.x), coord(net->end.y), units));
         break;
 
     case aperture_state_on:
@@ -1504,17 +1567,17 @@ void gerber_viewer::set_active_entity(tesselator_entity *entity)
             double dx = net->end.x - net->start.x;
             double dy = net->end.y - net->start.y;
             double len = std::sqrt(dx * dx + dy * dy);
-            info.push_back(std::format("From: ({:.4f}, {:.4f}) {}", coord(net->start.x), coord(net->start.y), units));
-            info.push_back(std::format("To: ({:.4f}, {:.4f}) {}", coord(net->end.x), coord(net->end.y), units));
-            info.push_back(std::format("Length: {:.4f} {}", coord(len), units));
+            info.emplace_back(i18n::tr("info.entity.from"), std::format("({:.4f}, {:.4f}) {}", coord(net->start.x), coord(net->start.y), units));
+            info.emplace_back(i18n::tr("info.entity.to"), std::format("({:.4f}, {:.4f}) {}", coord(net->end.x), coord(net->end.y), units));
+            info.emplace_back(i18n::tr("info.entity.length"), std::format("{:.4f} {}", coord(len), units));
         } else if(net->interpolation_method == interpolation_clockwise_circular ||
                   net->interpolation_method == interpolation_counterclockwise_circular) {
             auto const &arc = net->circle_segment;
             double radius = arc.size.x / 2.0;
-            info.push_back(std::format("Center: ({:.4f}, {:.4f}) {}", coord(arc.pos.x), coord(arc.pos.y), units));
-            info.push_back(std::format("Radius: {:.4f} {}", coord(radius), units));
-            info.push_back(std::format("Angles: {:.1f}\xc2\xb0 \xe2\x86\x92 {:.1f}\xc2\xb0 (sweep {:.1f}\xc2\xb0)",
-                                       arc.start_angle, arc.end_angle, arc.sweep_angle()));
+            info.emplace_back(i18n::tr("info.entity.center"), std::format("({:.4f}, {:.4f}) {}", coord(arc.pos.x), coord(arc.pos.y), units));
+            info.emplace_back(i18n::tr("info.entity.radius"), std::format("{:.4f} {}", coord(radius), units));
+            info.emplace_back(i18n::tr("info.entity.angles"),
+                              i18n::tr_fmt("info.entity.angles_fmt", arc.start_angle, arc.end_angle, arc.sweep_angle()));
         }
         break;
 
@@ -1523,16 +1586,16 @@ void gerber_viewer::set_active_entity(tesselator_entity *entity)
     }
 
     // Polarity
-    char const *polarity_str = "Dark";
+    char const *polarity_str = i18n::tr("info.entity.polarity.dark");
     if(level != nullptr && (level->polarity == polarity_clear || level->polarity == polarity_negative)) {
-        polarity_str = "Clear";
+        polarity_str = i18n::tr("info.entity.polarity.clear");
     }
-    info.push_back(std::format("Polarity: {}", polarity_str));
+    info.emplace_back(i18n::tr("info.entity.polarity"), polarity_str);
 
     // Bounding box (from parsed gerber data, not tesselation)
     rect const &bb = net->bounding_box;
     if(!bb.is_empty_rect()) {
-        info.push_back(std::format("Bounds: {:.4f} x {:.4f} {}", coord(bb.width()), coord(bb.height()), units));
+        info.emplace_back(i18n::tr("info.entity.bounds"), std::format("{:.4f} x {:.4f} {}", coord(bb.width()), coord(bb.height()), units));
     }
 }
 
@@ -1612,11 +1675,38 @@ void gerber_viewer::on_system_theme_changed()
 
 //////////////////////////////////////////////////////////////////////
 
+void gerber_viewer::on_display_scale_changed()
+{
+    apply_theme();
+    set_active();
+}
+
+//////////////////////////////////////////////////////////////////////
+
 void gerber_viewer::apply_theme()
 {
+    bool prev_dark_mode = current_dark_mode;
     current_dark_mode = ui_theme::resolve_is_dark(settings.theme);
-    ui_theme::apply_imgui_theme(current_dark_mode);
+    ui_theme::apply_imgui_theme(current_dark_mode, get_ui_scale());
     menu_bar.set_theme(current_dark_mode, settings.theme);
+    if(init_complete && current_dark_mode != prev_dark_mode) {
+        request_font_reload(std::string(i18n::current_locale()), current_dark_mode);
+    }
+}
+
+//////////////////////////////////////////////////////////////////////
+
+void gerber_viewer::apply_language()
+{
+    bool changed = i18n::set_locale(settings.language);
+    if(changed) {
+        request_font_reload(std::string(i18n::current_locale()), current_dark_mode);
+    }
+    set_active_entity(active_entity);
+    if(menu_bar.is_native()) {
+        menu_bar.sync(build_menu_spec());
+    }
+    set_active();
 }
 
 //////////////////////////////////////////////////////////////////////
@@ -1628,20 +1718,30 @@ ui_menu::menu_bar_spec gerber_viewer::build_menu_spec() const
     spec.app_name = app_friendly_name;
     spec.preferences_cmd_id = cmd_preferences;
     spec.quit_cmd_id = cmd_exit;
+    spec.macos.about = i18n::tr_fmt("macos.about", app_friendly_name);
+    spec.macos.settings = i18n::tr("macos.settings");
+    spec.macos.hide = i18n::tr_fmt("macos.hide", app_friendly_name);
+    spec.macos.hide_others = i18n::tr("macos.hide_others");
+    spec.macos.show_all = i18n::tr("macos.show_all");
+    spec.macos.quit = i18n::tr_fmt("macos.quit", app_friendly_name);
+    spec.macos.window = i18n::tr("macos.window");
+    spec.macos.minimize = i18n::tr("macos.minimize");
+    spec.macos.zoom = i18n::tr("macos.zoom");
+    spec.macos.bring_all_to_front = i18n::tr("macos.bring_all_to_front");
 
     bool const has_layers = !layers.empty();
 
     std::vector<item> file_items;
-    file_items.push_back(item::make_action(cmd_open, "Open Layers...", "Ctrl+O"));
+    file_items.push_back(item::make_action(cmd_open, i18n::tr("menu.file.open"), "Ctrl+O"));
     file_items.push_back(item::make_separator());
-    file_items.push_back(item::make_action(cmd_save_settings, "Save Settings...", "Ctrl+S"));
-    file_items.push_back(item::make_action(cmd_load_settings, "Load Settings...", "Ctrl+L"));
+    file_items.push_back(item::make_action(cmd_save_settings, i18n::tr("menu.file.save_settings"), "Ctrl+S"));
+    file_items.push_back(item::make_action(cmd_load_settings, i18n::tr("menu.file.load_settings"), "Ctrl+L"));
     file_items.push_back(item::make_separator());
-    file_items.push_back(item::make_action(cmd_close_all, "Close All Layers", "", has_layers));
+    file_items.push_back(item::make_action(cmd_close_all, i18n::tr("menu.file.close_all"), "", has_layers));
     file_items.push_back(item::make_separator());
-    file_items.push_back(item::make_action(cmd_preferences, "Preferences...", "Ctrl+,", true, true));
+    file_items.push_back(item::make_action(cmd_preferences, i18n::tr("menu.file.preferences"), "Ctrl+,", true, true));
     file_items.push_back(item::make_separator());
-    file_items.push_back(item::make_action(cmd_exit, "Exit", "Esc", true, true));
+    file_items.push_back(item::make_action(cmd_exit, i18n::tr("menu.file.exit"), "Esc", true, true));
 
     std::vector<item> msaa_items;
     int const msaa_options[] = { 1, 2, 4, 8 };
@@ -1652,35 +1752,46 @@ ui_menu::menu_bar_spec gerber_viewer::build_menu_spec() const
         }
     }
 
-    std::vector<item> view_items;
-    view_items.push_back(item::make_action(cmd_fit, "Fit to Window", "F", has_layers));
-    view_items.push_back(item::make_separator());
-    view_items.push_back(item::make_submenu("Board Side", {
-        item::make_radio(cmd_view_all, "All Layers", settings.board_view == board_view_all),
-        item::make_radio(cmd_view_front, "Front (Top)", settings.board_view == board_view_top),
-        item::make_radio(cmd_view_back, "Back (Bottom)", settings.board_view == board_view_bottom),
-    }));
-    view_items.push_back(item::make_checkbox(cmd_flip_x, "Flip X", settings.flip_x, "X"));
-    view_items.push_back(item::make_checkbox(cmd_flip_y, "Flip Y", settings.flip_y, "Y"));
-    view_items.push_back(item::make_separator());
-    view_items.push_back(item::make_checkbox(cmd_wireframe, "Wireframe", settings.wireframe, "W"));
-    view_items.push_back(item::make_checkbox(cmd_show_axes, "Show Axes", settings.show_axes, "A"));
-    view_items.push_back(item::make_checkbox(cmd_show_extent, "Show Extent", settings.show_extent, "E"));
-    view_items.push_back(item::make_checkbox(cmd_toolbar, "Toolbar", settings.view_toolbar));
-    view_items.push_back(item::make_separator());
-    view_items.push_back(item::make_submenu("Units", {
-        item::make_radio(cmd_units_mm, "Millimeters (mm)", settings.units == settings::units_mm),
-        item::make_radio(cmd_units_inch, "Inches (in)", settings.units == settings::units_inch),
-    }));
-    view_items.push_back(item::make_submenu("Anti-Aliasing", std::move(msaa_items)));
-    view_items.push_back(item::make_submenu("Theme", {
-        item::make_radio(cmd_theme_system, "System", settings.theme == settings::theme_system),
-        item::make_radio(cmd_theme_dark, "Dark", settings.theme == settings::theme_dark),
-        item::make_radio(cmd_theme_light, "Light", settings.theme == settings::theme_light),
-    }));
+    std::vector<item> lang_items;
+    bool const is_system_lang = settings.language.empty() || settings.language == "system";
+    lang_items.push_back(item::make_radio(cmd_lang_system, i18n::tr("menu.view.language.system"), is_system_lang));
+    lang_items.push_back(item::make_separator());
+    auto locales = i18n::supported_locales();
+    for(size_t i = 0; i < locales.size(); ++i) {
+        bool selected = !is_system_lang && settings.language == locales[i].code;
+        lang_items.push_back(item::make_radio(cmd_lang_base + static_cast<int>(i), locales[i].native_name, selected));
+    }
 
-    spec.menus.push_back(item::make_submenu("File", std::move(file_items)));
-    spec.menus.push_back(item::make_submenu("View", std::move(view_items)));
+    std::vector<item> view_items;
+    view_items.push_back(item::make_action(cmd_fit, i18n::tr("menu.view.fit"), "F", has_layers));
+    view_items.push_back(item::make_separator());
+    view_items.push_back(item::make_submenu(i18n::tr("menu.view.board_side"), {
+        item::make_radio(cmd_view_all, i18n::tr("menu.view.board_side.all"), settings.board_view == board_view_all),
+        item::make_radio(cmd_view_front, i18n::tr("menu.view.board_side.front"), settings.board_view == board_view_top),
+        item::make_radio(cmd_view_back, i18n::tr("menu.view.board_side.back"), settings.board_view == board_view_bottom),
+    }));
+    view_items.push_back(item::make_checkbox(cmd_flip_x, i18n::tr("menu.view.flip_x"), settings.flip_x, "X"));
+    view_items.push_back(item::make_checkbox(cmd_flip_y, i18n::tr("menu.view.flip_y"), settings.flip_y, "Y"));
+    view_items.push_back(item::make_separator());
+    view_items.push_back(item::make_checkbox(cmd_wireframe, i18n::tr("menu.view.wireframe"), settings.wireframe, "W"));
+    view_items.push_back(item::make_checkbox(cmd_show_axes, i18n::tr("menu.view.show_axes"), settings.show_axes, "A"));
+    view_items.push_back(item::make_checkbox(cmd_show_extent, i18n::tr("menu.view.show_extent"), settings.show_extent, "E"));
+    view_items.push_back(item::make_checkbox(cmd_toolbar, i18n::tr("menu.view.toolbar"), settings.view_toolbar));
+    view_items.push_back(item::make_separator());
+    view_items.push_back(item::make_submenu(i18n::tr("menu.view.units"), {
+        item::make_radio(cmd_units_mm, i18n::tr("menu.view.units.mm"), settings.units == settings::units_mm),
+        item::make_radio(cmd_units_inch, i18n::tr("menu.view.units.inch"), settings.units == settings::units_inch),
+    }));
+    view_items.push_back(item::make_submenu(i18n::tr("menu.view.anti_aliasing"), std::move(msaa_items)));
+    view_items.push_back(item::make_submenu(i18n::tr("menu.view.theme"), {
+        item::make_radio(cmd_theme_system, i18n::tr("menu.view.theme.system"), settings.theme == settings::theme_system),
+        item::make_radio(cmd_theme_dark, i18n::tr("menu.view.theme.dark"), settings.theme == settings::theme_dark),
+        item::make_radio(cmd_theme_light, i18n::tr("menu.view.theme.light"), settings.theme == settings::theme_light),
+    }));
+    view_items.push_back(item::make_submenu(i18n::tr("menu.view.language"), std::move(lang_items)));
+
+    spec.menus.push_back(item::make_submenu(i18n::tr("menu.file"), std::move(file_items)));
+    spec.menus.push_back(item::make_submenu(i18n::tr("menu.view"), std::move(view_items)));
     return spec;
 }
 
@@ -1789,8 +1900,17 @@ void gerber_viewer::handle_menu_command(int cmd_id)
         settings.theme = settings::theme_light;
         apply_theme();
         break;
-    default:
+    case cmd_lang_system:
+        settings.language = "system";
+        apply_language();
         break;
+    default: {
+        auto locales = i18n::supported_locales();
+        if(cmd_id >= cmd_lang_base && cmd_id < cmd_lang_base + static_cast<int>(locales.size())) {
+            settings.language = locales[static_cast<size_t>(cmd_id - cmd_lang_base)].code;
+            apply_language();
+        }
+    } break;
     }
 }
 
@@ -1802,14 +1922,25 @@ void gerber_viewer::ui_preferences()
         return;
     }
 
+    float const s = ImGui::GetStyle().FontScaleDpi;
     ImGuiViewport const *vp = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_FirstUseEver, ImVec2(0.5f, 0.5f));
-    ImGui::SetNextWindowSize(ImVec2(420.0f, 0.0f), ImGuiCond_FirstUseEver);
+    ImGui::SetNextWindowSize(ImVec2(440.0f * s, 0.0f), ImGuiCond_FirstUseEver);
 
     ImGuiWindowFlags flags = ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize;
-    if(ImGui::Begin("Preferences", &show_preferences, flags)) {
+    std::string prefs_title = i18n::tr_id("prefs.title", "Preferences");
+    if(ImGui::Begin(prefs_title.c_str(), &show_preferences, flags)) {
         auto const &pal = ui_theme::current_palette();
-        float constexpr label_col_w = 155.0f;
+
+        char const *const all_row_keys[] = {
+            "prefs.language", "prefs.theme", "prefs.canvas_background", "prefs.selection_outline", "prefs.outline_width",
+            "prefs.units",    "prefs.anti_aliasing", "prefs.overlays",  "prefs.stl_quality",
+        };
+        float label_col_w = 140.0f * s;
+        for(char const *k : all_row_keys) {
+            label_col_w = std::max(label_col_w, ImGui::CalcTextSize(i18n::tr(k)).x + 18.0f * s);
+        }
+        label_col_w = std::min(label_col_w, 260.0f * s);
 
         auto row_label = [&](char const *lbl) {
             ImGui::TableNextRow();
@@ -1820,16 +1951,50 @@ void gerber_viewer::ui_preferences()
             ImGui::SetNextItemWidth(-FLT_MIN);
         };
 
-        ImGui::SeparatorText("Appearance");
+        ImGui::SeparatorText(i18n::tr("prefs.section.appearance"));
         if(ImGui::BeginTable("##prefs_appearance", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, label_col_w);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
-            row_label("Theme");
-            if(ImGui::BeginCombo("##theme_combo", theme_names[settings.theme])) {
+            row_label(i18n::tr("prefs.language"));
+            auto locales = i18n::supported_locales();
+            bool const is_system_lang = settings.language.empty() || settings.language == "system";
+            char const *lang_preview = i18n::tr("menu.view.language.system");
+            if(!is_system_lang) {
+                for(auto const &loc : locales) {
+                    if(settings.language == loc.code) {
+                        lang_preview = loc.native_name;
+                        break;
+                    }
+                }
+            }
+            if(ImGui::BeginCombo("##lang_combo", lang_preview)) {
+                if(ImGui::Selectable(i18n::tr("menu.view.language.system"), is_system_lang)) {
+                    settings.language = "system";
+                    apply_language();
+                }
+                if(is_system_lang) {
+                    ImGui::SetItemDefaultFocus();
+                }
+                ImGui::Separator();
+                for(auto const &loc : locales) {
+                    bool sel = !is_system_lang && settings.language == loc.code;
+                    if(ImGui::Selectable(loc.native_name, sel)) {
+                        settings.language = loc.code;
+                        apply_language();
+                    }
+                    if(sel) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            row_label(i18n::tr("prefs.theme"));
+            if(ImGui::BeginCombo("##theme_combo", i18n::tr(theme_keys[settings.theme]))) {
                 for(int i = 0; i < 3; ++i) {
                     bool sel = (settings.theme == i);
-                    if(ImGui::Selectable(theme_names[i], sel)) {
+                    if(ImGui::Selectable(i18n::tr(theme_keys[i]), sel)) {
                         settings.theme = i;
                         apply_theme();
                     }
@@ -1840,51 +2005,49 @@ void gerber_viewer::ui_preferences()
                 ImGui::EndCombo();
             }
 
-            row_label("Canvas Background");
+            row_label(i18n::tr("prefs.canvas_background"));
             ImGui::ColorEdit3("##pref_bgcolor", (float *)settings.background_color, ImGuiColorEditFlags_NoInputs);
 
-            row_label("Selection Outline");
+            row_label(i18n::tr("prefs.selection_outline"));
             ImGui::ColorEdit4("##pref_outline_color",
                               (float *)&settings.outline_color,
                               ImGuiColorEditFlags_AlphaPreview | ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
 
-            row_label("Outline Width");
+            row_label(i18n::tr("prefs.outline_width"));
             ImGui::SliderFloat("##pref_outline_w", &settings.outline_width, 0.0f, 8.0f, "%.1f px");
 
             ImGui::EndTable();
         }
 
         ImGui::Spacing();
-        ImGui::SeparatorText("Display");
+        ImGui::SeparatorText(i18n::tr("prefs.section.display"));
         if(ImGui::BeginTable("##prefs_display", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, label_col_w);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
-            row_label("Units");
+            row_label(i18n::tr("prefs.units"));
             int u = settings.units;
-            if(ImGui::RadioButton("mm", &u, settings::units_mm)) {
+            if(ImGui::RadioButton(i18n::tr("toolbar.units.mm"), &u, settings::units_mm)) {
                 settings.units = settings::units_mm;
                 set_active_entity(active_entity);
             }
             ImGui::SameLine();
-            if(ImGui::RadioButton("inch", &u, settings::units_inch)) {
+            if(ImGui::RadioButton(i18n::tr("toolbar.units.inches"), &u, settings::units_inch)) {
                 settings.units = settings::units_inch;
                 set_active_entity(active_entity);
             }
 
-            row_label("Anti-Aliasing");
-            char msaa_preview[16];
-            snprintf(msaa_preview, sizeof(msaa_preview), "%dx MSAA", settings.multisamples);
-            if(ImGui::BeginCombo("##pref_msaa", msaa_preview)) {
+            row_label(i18n::tr("prefs.anti_aliasing"));
+            std::string msaa_preview = i18n::tr_fmt("prefs.msaa_fmt", settings.multisamples);
+            if(ImGui::BeginCombo("##pref_msaa", msaa_preview.c_str())) {
                 int const msaa_options[] = { 1, 2, 4, 8 };
                 for(int m : msaa_options) {
                     if(m > max_multisamples) {
                         break;
                     }
-                    char item_lbl[16];
-                    snprintf(item_lbl, sizeof(item_lbl), "%dx MSAA", m);
+                    std::string item_lbl = i18n::tr_fmt("prefs.msaa_fmt", m);
                     bool sel = (settings.multisamples == m);
-                    if(ImGui::Selectable(item_lbl, sel)) {
+                    if(ImGui::Selectable(item_lbl.c_str(), sel)) {
                         settings.multisamples = m;
                     }
                     if(sel) {
@@ -1894,28 +2057,28 @@ void gerber_viewer::ui_preferences()
                 ImGui::EndCombo();
             }
 
-            row_label("Overlays");
-            ImGui::Checkbox("Axes", &settings.show_axes);
+            row_label(i18n::tr("prefs.overlays"));
+            ImGui::Checkbox(i18n::tr("prefs.overlay.axes"), &settings.show_axes);
             ImGui::SameLine();
-            ImGui::Checkbox("Extent", &settings.show_extent);
+            ImGui::Checkbox(i18n::tr("prefs.overlay.extent"), &settings.show_extent);
             ImGui::SameLine();
-            ImGui::Checkbox("Toolbar", &settings.view_toolbar);
+            ImGui::Checkbox(i18n::tr("prefs.overlay.toolbar"), &settings.view_toolbar);
 
             ImGui::EndTable();
         }
 
         ImGui::Spacing();
-        ImGui::SeparatorText("Export");
+        ImGui::SeparatorText(i18n::tr("prefs.section.export"));
         if(ImGui::BeginTable("##prefs_export", 2, ImGuiTableFlags_SizingStretchProp)) {
             ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed, label_col_w);
             ImGui::TableSetupColumn("Control", ImGuiTableColumnFlags_WidthStretch);
 
-            row_label("STL Mesh Quality");
+            row_label(i18n::tr("prefs.stl_quality"));
             ImGui::SliderInt("##pref_stl_quality",
                              &settings.tesselation_quality,
                              tesselation_quality::low,
                              tesselation_quality::high,
-                             tesselation_quality_name(settings.tesselation_quality));
+                             localized_stl_quality_name(settings.tesselation_quality));
 
             ImGui::EndTable();
         }
@@ -1923,9 +2086,10 @@ void gerber_viewer::ui_preferences()
         ImGui::Spacing();
         ImGui::Separator();
         ImGui::Spacing();
-        float btn_w = 88.0f;
+        char const *close_lbl = i18n::tr("prefs.close");
+        float btn_w = std::max(88.0f * s, ImGui::CalcTextSize(close_lbl).x + ImGui::GetStyle().FramePadding.x * 2.0f + 16.0f * s);
         ImGui::SetCursorPosX(ImGui::GetContentRegionAvail().x - btn_w + ImGui::GetStyle().WindowPadding.x);
-        if(ImGui::Button("Close", ImVec2(btn_w, 0.0f))) {
+        if(ImGui::Button(close_lbl, ImVec2(btn_w, 0.0f))) {
             show_preferences = false;
         }
     }
@@ -1964,75 +2128,83 @@ void gerber_viewer::ui()
     }
 
     if(open_close_all_popup) {
-        ImGui::OpenPopup("Close All");
+        ImGui::OpenPopup("###CloseAll");
         open_close_all_popup = false;
     }
-    if(MsgBox("Close All", "Are you sure you want to close all the layers?") == 1) {
+    if(MsgBox(i18n::tr_id("dialog.close_all.title", "CloseAll").c_str(),
+              i18n::tr("dialog.close_all.message"),
+              i18n::tr("dialog.yes"),
+              i18n::tr("dialog.no")) == 1) {
         close_all_layers();
     }
 
     if(settings.view_toolbar) {
-        float constexpr pad_y = 6.0f;
+        float const s = ImGui::GetStyle().FontScaleDpi;
+        float const pad_y = std::round(6.0f * s);
         float const toolbar_height = ImGui::GetFrameHeight() + pad_y * 2.0f + 1.0f;
         ImGuiWindowFlags constexpr toolbar_flags =
             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
 
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, pad_y));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::round(10.0f * s), pad_y));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
         if(ImGui::BeginViewportSideBar("##Toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, toolbar_height, toolbar_flags)) {
-            if(ImGui::Button(MATSYM_folder_open " Open")) {
+            if(ImGui::Button(i18n::tr_icon_id(MATSYM_folder_open, "toolbar.open", "tb_open").c_str())) {
                 file_open();
             }
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Open Gerber or Excellon files (Ctrl+O)");
+                ImGui::SetItemTooltip("%s", i18n::tr("toolbar.open.tooltip"));
             }
 
             ImGui::SameLine();
             ImGui::BeginDisabled(layers.empty());
-            if(ImGui::Button(MATSYM_delete_sweep " Clear")) {
+            if(ImGui::Button(i18n::tr_icon_id(MATSYM_delete_sweep, "toolbar.clear", "tb_clear").c_str())) {
                 open_close_all_popup = true;
             }
             ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Close all layers");
+                ImGui::SetItemTooltip("%s", i18n::tr("toolbar.clear.tooltip"));
             }
 
             toolbar_separator();
 
             ImGui::BeginDisabled(layers.empty());
-            if(ImGui::Button(MATSYM_fit_screen " Fit")) {
+            if(ImGui::Button(i18n::tr_icon_id(MATSYM_fit_screen, "toolbar.fit", "tb_fit").c_str())) {
                 fit_to_viewport();
             }
             ImGui::EndDisabled();
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Fit board to window (F)");
+                ImGui::SetItemTooltip("%s", i18n::tr("toolbar.fit.tooltip"));
             }
 
             ImGui::SameLine();
-            if(toolbar_toggle_button(MATSYM_swap_horiz " X", settings.flip_x, "Flip X (X)")) {
+            if(toolbar_toggle_button(i18n::tr_icon_id(MATSYM_swap_horiz, "toolbar.flip_x", "tb_flip_x").c_str(),
+                                     settings.flip_x,
+                                     i18n::tr("toolbar.flip_x.tooltip"))) {
                 settings.flip_x = !settings.flip_x;
             }
 
             ImGui::SameLine();
-            if(toolbar_toggle_button(MATSYM_swap_vert " Y", settings.flip_y, "Flip Y (Y)")) {
+            if(toolbar_toggle_button(i18n::tr_icon_id(MATSYM_swap_vert, "toolbar.flip_y", "tb_flip_y").c_str(),
+                                     settings.flip_y,
+                                     i18n::tr("toolbar.flip_y.tooltip"))) {
                 settings.flip_y = !settings.flip_y;
             }
 
             toolbar_separator();
 
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(pal.text_muted, "Side");
+            ImGui::TextColored(pal.text_muted, "%s", i18n::tr("toolbar.side"));
             ImGui::SameLine();
             float max_width = 0.0f;
             for(int n = 0; n < board_view_num_views; ++n) {
-                max_width = std::max(ImGui::CalcTextSize(board_view_names[n]).x, max_width);
+                max_width = std::max(ImGui::CalcTextSize(i18n::tr(board_view_keys[n])).x, max_width);
             }
             float combo_width = max_width + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight() + 6.0f;
             ImGui::SetNextItemWidth(combo_width);
-            if(ImGui::BeginCombo("##view_combo", board_view_names[settings.board_view], ImGuiComboFlags_PopupAlignLeft)) {
+            if(ImGui::BeginCombo("##view_combo", i18n::tr(board_view_keys[settings.board_view]), ImGuiComboFlags_PopupAlignLeft)) {
                 for(int n = 0; n < board_view_num_views; ++n) {
                     bool is_selected = settings.board_view == n;
-                    if(ImGui::Selectable(board_view_names[n], is_selected)) {
+                    if(ImGui::Selectable(i18n::tr(board_view_keys[n]), is_selected)) {
                         settings.board_view = n;
                         isolate_selected_layer = false;
                     }
@@ -2043,21 +2215,21 @@ void gerber_viewer::ui()
                 ImGui::EndCombo();
             }
 
-            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::SameLine(0.0f, 12.0f * s);
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(pal.text_muted, "Units");
+            ImGui::TextColored(pal.text_muted, "%s", i18n::tr("toolbar.units"));
             ImGui::SameLine();
             float units_max_width = 0.0f;
             for(int n = 0; n < 2; ++n) {
-                units_max_width = std::max(ImGui::CalcTextSize(unit_names[n]).x, units_max_width);
+                units_max_width = std::max(ImGui::CalcTextSize(i18n::tr(unit_keys[n])).x, units_max_width);
             }
-            float units_combo_width = units_max_width + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight() + 6.0f;
+            float units_combo_width = units_max_width + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight() + 6.0f * s;
             ImGui::SetNextItemWidth(units_combo_width);
             int cur_units = (settings.units == settings::units_inch) ? 1 : 0;
-            if(ImGui::BeginCombo("##units_combo", unit_names[cur_units], ImGuiComboFlags_PopupAlignLeft)) {
+            if(ImGui::BeginCombo("##units_combo", i18n::tr(unit_keys[cur_units]), ImGuiComboFlags_PopupAlignLeft)) {
                 for(int n = 0; n < 2; ++n) {
                     bool is_selected = (cur_units == n);
-                    if(ImGui::Selectable(unit_names[n], is_selected)) {
+                    if(ImGui::Selectable(i18n::tr(unit_keys[n]), is_selected)) {
                         settings.units = (n == 1) ? settings::units_inch : settings::units_mm;
                         set_active_entity(active_entity);
                     }
@@ -2088,7 +2260,7 @@ void gerber_viewer::ui()
                 ImGui::SetCursorPosX(right_x - prefs_w);
             }
 #endif
-            if(toolbar_toggle_button(MATSYM_settings "##prefs", show_preferences, "Preferences (Ctrl+,)")) {
+            if(toolbar_toggle_button(MATSYM_settings "##prefs", show_preferences, i18n::tr("toolbar.preferences.tooltip"))) {
                 show_preferences = !show_preferences;
             }
 
@@ -2108,7 +2280,7 @@ void gerber_viewer::ui()
     gerber_layer *item_to_delete = nullptr;
     bool move_before = false;
 
-    ImGui::Begin("Layers");
+    ImGui::Begin(i18n::tr_id("panel.layers", "Layers").c_str());
     {
         bool any_item_hovered = false;
 
@@ -2121,10 +2293,11 @@ void gerber_viewer::ui()
                 }
             }
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(pal.text_muted, "%zu %s", active_count, active_count == 1 ? "layer" : "layers");
+            std::string count_text = i18n::tr_plural("layers.count", active_count);
+            ImGui::TextColored(pal.text_muted, "%s", count_text.c_str());
             if(isolate_selected_layer && selected_layer != nullptr) {
                 ImGui::SameLine();
-                ImGui::TextColored(pal.accent, "(Isolated)");
+                ImGui::TextColored(pal.accent, "%s", i18n::tr("layers.isolated"));
             }
             float add_w = ImGui::CalcTextSize(MATSYM_add).x + ImGui::GetStyle().FramePadding.x * 2.0f;
             ImGui::SameLine();
@@ -2136,14 +2309,14 @@ void gerber_viewer::ui()
                 file_open();
             }
             if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                ImGui::SetItemTooltip("Open Layers (Ctrl+O)");
+                ImGui::SetItemTooltip("%s", i18n::tr("layers.add.tooltip"));
             }
             ImGui::Separator();
         }
 
         if(layers.empty()) {
             ImGui::Spacing();
-            ImGui::TextWrapped("Drop Gerber or Excellon files onto the window, or click Open to get started.");
+            ImGui::TextWrapped("%s", i18n::tr("layers.empty_hint"));
         } else {
             int constexpr num_controls = 3;
             float controls_width = ImGui::GetFrameHeight() * num_controls + ImGui::GetStyle().ItemSpacing.x * num_controls;
@@ -2186,10 +2359,10 @@ void gerber_viewer::ui()
 
                     if(ImGui::BeginPopupContextItem("##popup")) {
                         select_layer(l);
-                        ImGui::MenuItem(isolate_selected_layer ? "Unisolate" : "Isolate", nullptr, &isolate_selected_layer);
-                        ImGui::MenuItem("Invert", nullptr, &l->invert);
+                        ImGui::MenuItem(i18n::tr(isolate_selected_layer ? "layers.ctx.unisolate" : "layers.ctx.isolate"), nullptr, &isolate_selected_layer);
+                        ImGui::MenuItem(i18n::tr("layers.ctx.invert"), nullptr, &l->invert);
                         bool is_outline = l->is_outline_layer;
-                        if(ImGui::MenuItem("Board Outline", nullptr, &is_outline)) {
+                        if(ImGui::MenuItem(i18n::tr("layers.ctx.board_outline"), nullptr, &is_outline)) {
                             if(is_outline) {
                                 set_outline_layer(l);
                             } else {
@@ -2197,7 +2370,7 @@ void gerber_viewer::ui()
                             }
                         }
                         ImGui::Separator();
-                        if(ImGui::MenuItem("Export STL...")) {
+                        if(ImGui::MenuItem(i18n::tr("layers.ctx.export_stl"))) {
                             std::filesystem::path p(l->name);
                             p.replace_extension(".stl");
                             auto save_path = save_file_dialog(p.string().c_str());
@@ -2244,7 +2417,7 @@ void gerber_viewer::ui()
                     ImGui::TableSetColumnIndex(1);
                     IconCheckbox("##vis", &l->visible, MATSYM_visibility, MATSYM_visibility_off);
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                        ImGui::SetItemTooltip("Toggle visibility");
+                        ImGui::SetItemTooltip("%s", i18n::tr("layers.tooltip.toggle_visibility"));
                     }
                     ImGui::SameLine();
                     gpu::colorf4 e(l->fill_color);
@@ -2262,7 +2435,7 @@ void gerber_viewer::ui()
                     }
                     ImGui::PopStyleColor();
                     if(ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
-                        ImGui::SetItemTooltip("Remove layer");
+                        ImGui::SetItemTooltip("%s", i18n::tr("layers.tooltip.remove"));
                     }
                     ImGui::PopID();
                 }
@@ -2298,7 +2471,7 @@ void gerber_viewer::ui()
     }
     ImGui::End();
 
-    ImGui::Begin("Info");
+    ImGui::Begin(i18n::tr_id("panel.info", "Info").c_str());
     {
         double scale = 1.0;
         char const *units_str = "mm";
@@ -2311,7 +2484,7 @@ void gerber_viewer::ui()
         ImGui::PushStyleColor(ImGuiCol_ChildBg, pal.surface_elevated);
         if(ImGui::BeginChild("##coords_card", ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY)) {
             vec2d pos = world_mouse_pos.scale(scale);
-            ImGui::TextColored(pal.text_muted, "Cursor");
+            ImGui::TextColored(pal.text_muted, "%s", i18n::tr("info.cursor"));
             std::string mouse_text = std::format("{:8.4f}, {:8.4f} {}", pos.x, pos.y, units_str);
             float text_width = ImGui::CalcTextSize(mouse_text.c_str()).x;
             ImGui::SameLine();
@@ -2326,7 +2499,8 @@ void gerber_viewer::ui()
                 double dy = (measure_end_world.y - measure_start_world.y) * scale;
                 double distance = std::sqrt(dx * dx + dy * dy);
                 ImGui::Separator();
-                ImGui::TextColored(pal.accent, "Dist: %.4f %s", distance, units_str);
+                std::string dist_text = i18n::tr_fmt("info.dist", distance, units_str);
+                ImGui::TextColored(pal.accent, "%s", dist_text.c_str());
                 ImGui::TextColored(pal.text_muted, "dx %.4f   dy %.4f %s", dx, dy, units_str);
             }
         }
@@ -2336,55 +2510,43 @@ void gerber_viewer::ui()
         ImGui::Spacing();
 
         if(active_entity != nullptr && !active_entity_info.empty()) {
-            ImGui::SeparatorText("Selected Entity");
+            ImGui::SeparatorText(i18n::tr("info.selected_entity"));
             if(ImGui::BeginTable("##entity_info", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
                 ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed);
                 ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
-                for(auto const &line : active_entity_info) {
-                    auto colon = line.find(':');
-                    if(colon != std::string::npos && colon < 20) {
-                        ImGui::TableNextRow();
-                        ImGui::TableNextColumn();
-                        ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
-                        ImGui::TextUnformatted(line.c_str(), line.c_str() + colon);
-                        ImGui::PopStyleColor();
-                        ImGui::TableNextColumn();
-                        char const *val = line.c_str() + colon + 1;
-                        while(*val == ' ') {
-                            ++val;
-                        }
-                        ImGui::TextUnformatted(val);
-                    } else {
-                        ImGui::TableNextRow();
-                        ImGui::TableNextColumn();
-                        ImGui::TextUnformatted(line.c_str());
-                        ImGui::TableNextColumn();
-                    }
+                for(auto const &[label, value] : active_entity_info) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
+                    ImGui::TextUnformatted(label.c_str());
+                    ImGui::PopStyleColor();
+                    ImGui::TableNextColumn();
+                    ImGui::TextWrapped("%s", value.c_str());
                 }
                 ImGui::EndTable();
             }
         } else if(selected_layer != nullptr) {
-            ImGui::SeparatorText("Selected Layer");
-            char const *layer_type_name = gerber_lib::layer_type_name_friendly(selected_layer->layer_type());
+            ImGui::SeparatorText(i18n::tr("info.selected_layer"));
+            char const *layer_type_name = localized_layer_type_name(selected_layer->layer_type());
             if(ImGui::BeginTable("##layer_info", 2, ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_BordersInnerH)) {
                 ImGui::TableSetupColumn("Label", ImGuiTableColumnFlags_WidthFixed);
                 ImGui::TableSetupColumn("Value", ImGuiTableColumnFlags_WidthStretch);
 
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::TextColored(pal.text_muted, "File");
+                ImGui::TextColored(pal.text_muted, "%s", i18n::tr("info.layer.file"));
                 ImGui::TableNextColumn();
                 ImGui::TextWrapped("%s", selected_layer->name.c_str());
 
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::TextColored(pal.text_muted, "Type");
+                ImGui::TextColored(pal.text_muted, "%s", i18n::tr("info.layer.type"));
                 ImGui::TableNextColumn();
                 ImGui::Text("%s", layer_type_name);
 
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
-                ImGui::TextColored(pal.text_muted, "Entities");
+                ImGui::TextColored(pal.text_muted, "%s", i18n::tr("info.layer.entities"));
                 ImGui::TableNextColumn();
                 ImGui::Text("%zu", selected_layer->drawer->entities.size());
 
@@ -2392,7 +2554,7 @@ void gerber_viewer::ui()
                 if(ext.is_normalized()) {
                     ImGui::TableNextRow();
                     ImGui::TableNextColumn();
-                    ImGui::TextColored(pal.text_muted, "Size");
+                    ImGui::TextColored(pal.text_muted, "%s", i18n::tr("info.layer.size"));
                     ImGui::TableNextColumn();
                     ImGui::Text("%.3f x %.3f %s", ext.width() * scale, ext.height() * scale, units_str);
                 }
@@ -2401,9 +2563,9 @@ void gerber_viewer::ui()
             }
         } else {
             ImGui::PushStyleColor(ImGuiCol_Text, pal.text_muted);
-            ImGui::TextWrapped("Select a layer or click an entity to inspect.");
+            ImGui::TextWrapped("%s", i18n::tr("info.empty_hint_select"));
             ImGui::Spacing();
-            ImGui::TextWrapped("Hold Alt + drag to measure.");
+            ImGui::TextWrapped("%s", i18n::tr("info.empty_hint_measure"));
             ImGui::PopStyleColor();
         }
     }
@@ -2413,9 +2575,10 @@ void gerber_viewer::ui()
 
 #ifdef _DEBUG
     job_pool::pool_info info = pool.get_info();
-    ImGui::Begin("Job Pool");
+    ImGui::Begin(i18n::tr_id("panel.job_pool", "Job Pool").c_str());
     {
-        ImGui::Text("Active: %5zu, Queued: %5zu", info.active, info.queued);
+        std::string status = i18n::tr_fmt("job_pool.status", info.active, info.queued);
+        ImGui::Text("%s", status.c_str());
     }
     ImGui::End();
 #endif
@@ -2545,36 +2708,31 @@ void gerber_viewer::on_render()
 
     ImGuiID dockspace_id = ImGui::DockSpaceOverViewport(0, ImGui::GetMainViewport(), ImGuiDockNodeFlags_PassthruCentralNode);
 
-    // On first run (no imgui.ini), set up a default docking layout
-    if(frames == 0 && !std::filesystem::exists(ImGui::GetIO().IniFilename)) {
+    // On first run (no imgui.ini, or upgrading from pre-### window IDs), set up the default docking layout
+    bool const needs_default_layout =
+        frames == 0 && (!std::filesystem::exists(ImGui::GetIO().IniFilename) ||
+                        (ImGui::FindWindowSettingsByID(ImHashStr("###Layers")) == nullptr &&
+                         ImGui::FindWindowSettingsByID(ImHashStr("###Info")) == nullptr));
 
+    if(needs_default_layout) {
         ImGui::DockBuilderRemoveNodeChildNodes(dockspace_id);
+        ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->WorkSize);
 
-        // Right info panel (21% width)
+        // Right info panel (~15% width)
         ImGuiID dock_right_id;
         ImGuiID dock_middle_id;
-        ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Right, 0.21f, &dock_right_id, &dock_middle_id);
+        ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Right, 0.15f, &dock_right_id, &dock_middle_id);
 
-        // Left layers panel (22% of remaining width)
+        // Left layers panel (~17% total width = 20% of remaining)
         ImGuiID dock_left_id;
         ImGuiID dock_center_id;
-        ImGui::DockBuilderSplitNode(dock_middle_id, ImGuiDir_Left, 0.22f, &dock_left_id, &dock_center_id);
+        ImGui::DockBuilderSplitNode(dock_middle_id, ImGuiDir_Left, 0.20f, &dock_left_id, &dock_center_id);
 
-        ImGui::DockBuilderDockWindow("Info", dock_right_id);
-        ImGui::DockBuilderDockWindow("Layers", dock_left_id);
+        ImGui::DockBuilderDockWindow("###Info", dock_right_id);
+        ImGui::DockBuilderDockWindow("###Layers", dock_left_id);
 #ifdef _DEBUG
-        ImGui::DockBuilderDockWindow("Job Pool", dock_left_id);
+        ImGui::DockBuilderDockWindow("###Job Pool", dock_left_id);
 #endif
-        // Hide tab bars on nodes with a single window
-        auto hide_tab_bar = [](ImGuiID id) {
-            ImGuiDockNode *n = ImGui::DockBuilderGetNode(id);
-            if(n) {
-                n->SetLocalFlags(n->LocalFlags | ImGuiDockNodeFlags_AutoHideTabBar);
-            }
-        };
-        hide_tab_bar(dock_right_id);
-        hide_tab_bar(dock_left_id);
-
         ImGui::DockBuilderFinish(dockspace_id);
     }
 

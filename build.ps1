@@ -41,8 +41,12 @@ $RootDir = $PSScriptRoot
 $BuildDirName = "cmake-build-$($Config.ToLowerInvariant())-$Toolchain"
 $BuildDir = Join-Path $RootDir $BuildDirName
 
-if ($Test -and ($Targets -notcontains "gerber_lib_tests")) {
-    $Targets += "gerber_lib_tests"
+if ($Test) {
+    foreach ($t in @("gerber_lib_tests", "i18n_tests")) {
+        if ($Targets -notcontains $t) {
+            $Targets += $t
+        }
+    }
 }
 
 function Import-VsDevEnv {

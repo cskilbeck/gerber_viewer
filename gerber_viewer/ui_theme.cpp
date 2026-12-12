@@ -68,11 +68,18 @@ namespace ui_theme
 
     //////////////////////////////////////////////////////////////////////
 
-    void apply_imgui_theme(bool dark)
+    void apply_imgui_theme(bool dark, float ui_scale)
     {
+        if(ui_scale <= 0.0f) {
+            ui_scale = 1.0f;
+        }
         ImGuiStyle &style = ImGui::GetStyle();
         style = ImGuiStyle();
         apply_geometry(style);
+        if(ui_scale != 1.0f) {
+            style.ScaleAllSizes(ui_scale);
+        }
+        style.FontScaleDpi = ui_scale;
 
         ImVec4 *c = style.Colors;
 

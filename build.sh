@@ -120,16 +120,18 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
 fi
 
 if [[ $RUN_TESTS -eq 1 ]]; then
-    has_tests=0
-    for t in "${TARGETS[@]}"; do
-        if [[ "$t" == "gerber_lib_tests" ]]; then
-            has_tests=1
-            break
+    for test_target in gerber_lib_tests i18n_tests; do
+        has_test=0
+        for t in "${TARGETS[@]}"; do
+            if [[ "$t" == "$test_target" ]]; then
+                has_test=1
+                break
+            fi
+        done
+        if [[ $has_test -eq 0 ]]; then
+            TARGETS+=("$test_target")
         fi
     done
-    if [[ $has_tests -eq 0 ]]; then
-        TARGETS+=("gerber_lib_tests")
-    fi
 fi
 
 # Locate Homebrew LLVM if available

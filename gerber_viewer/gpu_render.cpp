@@ -261,6 +261,8 @@ void gerber_viewer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &la
 
     float pixel_scale = SDL_GetWindowPixelDensity(window);
     if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+    float stroke_scale = SDL_GetWindowDisplayScale(window);
+    if(stroke_scale <= 0.0f) stroke_scale = pixel_scale;
     vec2d const scale = view_scale();
     float const ppwu = static_cast<float>(std::min(scale.x, scale.y) * pixel_scale);
     float const world_pad = 2.0f / std::max(ppwu, 1e-6f);
@@ -279,7 +281,7 @@ void gerber_viewer::gpu_render_layer(SDL_GPUCommandBuffer *cmd, gerber_layer &la
         }
 
         SDL_GPURenderPass *pass = SDL_BeginGPURenderPass(cmd, &ct, 1, nullptr);
-        float const wire_thick = 1.25f * pixel_scale;
+        float const wire_thick = 1.25f * stroke_scale;
 
         auto draw_sdf_wire = [&](SDL_GPUBuffer *prim_buf, uint32_t count) {
             if(!prim_buf || count == 0 || !res.flags_buffer || !gpu_quad_vbo) return;
@@ -542,6 +544,8 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
 
     float pixel_scale = SDL_GetWindowPixelDensity(window);
     if(pixel_scale <= 0.0f) pixel_scale = 1.0f;
+    float stroke_scale = SDL_GetWindowDisplayScale(window);
+    if(stroke_scale <= 0.0f) stroke_scale = pixel_scale;
     vec2d const scale = view_scale();
     float const ppwu = static_cast<float>(std::min(scale.x, scale.y) * pixel_scale);
     float const world_pad = 2.0f / std::max(ppwu, 1e-6f);
@@ -767,7 +771,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
                 line_uni.transform = world_matrix;
                 line_uni.viewport_size[0] = viewport_width * pixel_scale;
                 line_uni.viewport_size[1] = viewport_height * pixel_scale;
-                line_uni.thickness = settings.outline_width * pixel_scale;
+                line_uni.thickness = settings.outline_width * stroke_scale;
                 line_uni.red_flag = entity_flags_t::active;
                 line_uni.green_flag = entity_flags_t::selected;
                 line_uni.blue_flag = entity_flags_t::hovered;
@@ -777,7 +781,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
                 gpu::colorf4 green_c(gpu::colors::green);
                 gpu::colorf4 blue_c(gpu::colors::blue);
                 struct { float thickness; float _pad[3]; float red[4], green[4], blue[4]; } line_fs{};
-                line_fs.thickness = settings.outline_width * pixel_scale;
+                line_fs.thickness = settings.outline_width * stroke_scale;
                 memcpy(line_fs.red, red_c.f, 16);
                 memcpy(line_fs.green, green_c.f, 16);
                 memcpy(line_fs.blue, blue_c.f, 16);
@@ -807,7 +811,7 @@ void gerber_viewer::gpu_render_selection(SDL_GPUCommandBuffer *cmd, SDL_GPUTextu
                 } uni{};
                 uni.transform = world_matrix;
                 uni.ppwu = ppwu;
-                uni.thickness_px = settings.outline_width * pixel_scale;
+                uni.thickness_px = settings.outline_width * stroke_scale;
                 uni.first_instance = 0;
                 uni.wireframe_mode = 0;
                 uni.red_flag = entity_flags_t::active;

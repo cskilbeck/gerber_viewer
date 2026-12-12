@@ -196,12 +196,16 @@ namespace ui_menu
                 NSMenu *main_menu = [[NSMenu alloc] init];
 
                 // 1. Standard macOS Application menu
-                NSString *app_title = [NSString stringWithUTF8String:current_spec.app_name.empty() ? "Gerber Viewer" : current_spec.app_name.c_str()];
+                auto ns_str = [](std::string const &s, char const *fallback) -> NSString * {
+                    return [NSString stringWithUTF8String:s.empty() ? fallback : s.c_str()];
+                };
+                auto const &ml = current_spec.macos;
+                NSString *app_title = ns_str(current_spec.app_name, "Gerber Viewer");
                 NSMenuItem *app_menu_item = [[NSMenuItem alloc] init];
                 NSMenu *app_menu = [[NSMenu alloc] initWithTitle:app_title];
                 [app_menu setAutoenablesItems:NO];
 
-                NSMenuItem *about_item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"About %@", app_title]
+                NSMenuItem *about_item = [[NSMenuItem alloc] initWithTitle:ns_str(ml.about, "About Gerber Viewer")
                                                                     action:@selector(orderFrontStandardAboutPanel:)
                                                              keyEquivalent:@""];
                 [about_item setTarget:NSApp];
@@ -209,7 +213,7 @@ namespace ui_menu
                 [app_menu addItem:[NSMenuItem separatorItem]];
 
                 if(current_spec.preferences_cmd_id > 0) {
-                    NSMenuItem *prefs_item = [[NSMenuItem alloc] initWithTitle:@"Settings\u2026"
+                    NSMenuItem *prefs_item = [[NSMenuItem alloc] initWithTitle:ns_str(ml.settings, "Settings\xe2\x80\xa6")
                                                                         action:@selector(onMenuCommand:)
                                                                  keyEquivalent:@","];
                     [prefs_item setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
@@ -220,27 +224,27 @@ namespace ui_menu
                     [app_menu addItem:[NSMenuItem separatorItem]];
                 }
 
-                NSMenuItem *hide_item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Hide %@", app_title]
+                NSMenuItem *hide_item = [[NSMenuItem alloc] initWithTitle:ns_str(ml.hide, "Hide Gerber Viewer")
                                                                    action:@selector(hide:)
                                                             keyEquivalent:@"h"];
                 [hide_item setTarget:NSApp];
                 [app_menu addItem:hide_item];
 
-                NSMenuItem *hide_others = [[NSMenuItem alloc] initWithTitle:@"Hide Others"
+                NSMenuItem *hide_others = [[NSMenuItem alloc] initWithTitle:ns_str(ml.hide_others, "Hide Others")
                                                                      action:@selector(hideOtherApplications:)
                                                               keyEquivalent:@"h"];
                 [hide_others setKeyEquivalentModifierMask:(NSEventModifierFlagCommand | NSEventModifierFlagOption)];
                 [hide_others setTarget:NSApp];
                 [app_menu addItem:hide_others];
 
-                NSMenuItem *show_all = [[NSMenuItem alloc] initWithTitle:@"Show All"
+                NSMenuItem *show_all = [[NSMenuItem alloc] initWithTitle:ns_str(ml.show_all, "Show All")
                                                                   action:@selector(unhideAllApplications:)
                                                            keyEquivalent:@""];
                 [show_all setTarget:NSApp];
                 [app_menu addItem:show_all];
                 [app_menu addItem:[NSMenuItem separatorItem]];
 
-                NSMenuItem *quit_item = [[NSMenuItem alloc] initWithTitle:[NSString stringWithFormat:@"Quit %@", app_title]
+                NSMenuItem *quit_item = [[NSMenuItem alloc] initWithTitle:ns_str(ml.quit, "Quit Gerber Viewer")
                                                                    action:@selector(onMenuCommand:)
                                                             keyEquivalent:@"q"];
                 [quit_item setKeyEquivalentModifierMask:NSEventModifierFlagCommand];
@@ -269,12 +273,13 @@ namespace ui_menu
                 }
 
                 // 3. Standard macOS Window menu
-                NSMenuItem *win_menu_item = [[NSMenuItem alloc] initWithTitle:@"Window" action:nil keyEquivalent:@""];
-                NSMenu *win_menu = [[NSMenu alloc] initWithTitle:@"Window"];
-                [win_menu addItemWithTitle:@"Minimize" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
-                [win_menu addItemWithTitle:@"Zoom" action:@selector(performZoom:) keyEquivalent:@""];
+                NSString *win_title = ns_str(ml.window, "Window");
+                NSMenuItem *win_menu_item = [[NSMenuItem alloc] initWithTitle:win_title action:nil keyEquivalent:@""];
+                NSMenu *win_menu = [[NSMenu alloc] initWithTitle:win_title];
+                [win_menu addItemWithTitle:ns_str(ml.minimize, "Minimize") action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+                [win_menu addItemWithTitle:ns_str(ml.zoom, "Zoom") action:@selector(performZoom:) keyEquivalent:@""];
                 [win_menu addItem:[NSMenuItem separatorItem]];
-                [win_menu addItemWithTitle:@"Bring All to Front" action:@selector(arrangeInFront:) keyEquivalent:@""];
+                [win_menu addItemWithTitle:ns_str(ml.bring_all_to_front, "Bring All to Front") action:@selector(arrangeInFront:) keyEquivalent:@""];
                 [win_menu_item setSubmenu:win_menu];
                 [main_menu addItem:win_menu_item];
 
@@ -347,7 +352,8 @@ namespace ui_menu
         if(!pimpl || !pimpl->active) {
             return;
         }
-        if(!structure_matches(pimpl->current_spec.menus, spec.menus)) {
+        if(pimpl->current_spec.app_name != spec.app_name || pimpl->current_spec.macos != spec.macos ||
+           !structure_matches(pimpl->current_spec.menus, spec.menus)) {
             pimpl->current_spec = spec;
             pimpl->rebuild_menu();
             return;

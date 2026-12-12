@@ -293,26 +293,27 @@ void RightAlignButtons(const std::vector<const char *> &labels)
 int MsgBox(char const *banner, char const *text, char const *yes_text, char const *no_text)
 {
     int rc = 0;
+    float const s = ImGui::GetStyle().FontScaleDpi;
     ImGuiViewport const *vp = ImGui::GetMainViewport();
-    float pad_x = 18.0f;
-    float pad_y = 14.0f;
-    float min_w = 380.0f;
-    float max_w = std::max(min_w, std::min(vp->WorkSize.x * 0.5f, 520.0f));
+    float pad_x = 18.0f * s;
+    float pad_y = 14.0f * s;
+    float min_w = 380.0f * s;
+    float max_w = std::max(min_w, std::min(vp->WorkSize.x * 0.5f, 520.0f * s));
     ImVec2 text_size = ImGui::CalcTextSize(text, nullptr, false, max_w - pad_x * 2.0f);
-    float w = std::clamp(text_size.x + pad_x * 2.0f + 8.0f, min_w, max_w);
+    float w = std::clamp(text_size.x + pad_x * 2.0f + 8.0f * s, min_w, max_w);
 
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSizeConstraints(ImVec2(w, -1.0f), ImVec2(w, -1.0f));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(pad_x, pad_y));
     if(ImGui::BeginPopupModal(banner, nullptr, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoMove)) {
         ImGui::TextWrapped("%s", text);
-        ImGui::Dummy(ImVec2(0.0f, 8.0f));
+        ImGui::Dummy(ImVec2(0.0f, 8.0f * s));
         ImGui::Separator();
-        ImGui::Dummy(ImVec2(0.0f, 6.0f));
+        ImGui::Dummy(ImVec2(0.0f, 6.0f * s));
 
         float spacing = ImGui::GetStyle().ItemSpacing.x;
-        float yes_w = std::max(76.0f, ImGui::CalcTextSize(yes_text).x + ImGui::GetStyle().FramePadding.x * 2.0f);
-        float no_w = std::max(76.0f, ImGui::CalcTextSize(no_text).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+        float yes_w = std::max(76.0f * s, ImGui::CalcTextSize(yes_text).x + ImGui::GetStyle().FramePadding.x * 2.0f);
+        float no_w = std::max(76.0f * s, ImGui::CalcTextSize(no_text).x + ImGui::GetStyle().FramePadding.x * 2.0f);
         float total_w = yes_w + no_w + spacing;
         ImGui::SetCursorPosX(ImGui::GetWindowWidth() - total_w - ImGui::GetStyle().WindowPadding.x);
 

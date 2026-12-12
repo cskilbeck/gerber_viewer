@@ -73,6 +73,7 @@ namespace settings
     X(int, board_view, 0)                      \
     X(int, units, settings::units_mm)          \
     X(int, theme, settings::theme_system)      \
+    X(std::string, language, "system")         \
     X(std::vector<settings::layer_t>, files, {})
 
 struct settings_t

@@ -72,6 +72,10 @@ struct gpu_window
     {
     }
 
+    virtual void on_display_scale_changed()
+    {
+    }
+
     virtual std::string window_name() const
     {
         return "sdl";
@@ -90,6 +94,8 @@ struct gpu_window
     SDL_Cursor *create_system_cursor(SDL_SystemCursor id);
     void set_cursor(SDL_Cursor *cursor);
     void *get_native_window_handle() const;
+    float get_ui_scale() const;
+    void request_font_reload(std::string locale_tag, bool dark_mode);
 
     SDL_Window *window{};
     window_state_t window_state{};
@@ -97,6 +103,9 @@ struct gpu_window
     bool should_close{false};
     bool init_complete{false};
     bool imgui_backends_initialized{false};
+    bool font_reload_pending{false};
+    std::string pending_font_locale;
+    bool pending_font_dark_mode{true};
     float saved_cursor_x{};
     float saved_cursor_y{};
     float relative_mouse_x{};

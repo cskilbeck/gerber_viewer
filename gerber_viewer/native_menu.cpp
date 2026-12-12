@@ -47,11 +47,12 @@ namespace ui_menu
 
     void render_imgui_menu_bar(menu_bar_spec const &spec, std::function<void(int)> const &on_command)
     {
+        float const s = ImGui::GetStyle().FontScaleDpi;
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f);
-        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f, 6.0f));
-        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f, 6.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10.0f * s, 6.0f * s));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(10.0f * s, 6.0f * s));
         if(ImGui::BeginMainMenuBar()) {
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f, 6.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(8.0f * s, 6.0f * s));
             for(auto const &menu : spec.menus) {
                 if(menu.kind != item_kind::submenu) {
                     continue;

@@ -35,6 +35,32 @@ elseif(MSVC)
 endif()
 
 ######################################################################
+# FreeType (minimal static build for crisp hinted UI & CJK font rendering)
+
+FetchContent_Declare(
+        freetype
+        GIT_REPOSITORY https://github.com/freetype/freetype.git
+        GIT_TAG VER-2-13-3
+        GIT_SHALLOW TRUE
+)
+
+set(FT_DISABLE_ZLIB ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BZIP2 ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_PNG ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_HARFBUZZ ON CACHE BOOL "" FORCE)
+set(FT_DISABLE_BROTLI ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(SKIP_INSTALL_ALL ON CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(freetype)
+
+if(APPLE)
+    target_silence_warnings(freetype)
+elseif(MSVC)
+    target_compile_options(freetype PRIVATE /w)
+endif()
+
+######################################################################
 # IMGUI
 
 FetchContent_Declare(
@@ -49,11 +75,12 @@ file(GLOB IMGUI_CORE_SOURCES "${imgui_SOURCE_DIR}/*.cpp")
 set(IMGUI_BACKEND_SOURCES
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
         ${imgui_SOURCE_DIR}/backends/imgui_impl_sdlgpu3.cpp
+        ${imgui_SOURCE_DIR}/misc/freetype/imgui_freetype.cpp
 )
 
 add_library(imgui_lib STATIC ${IMGUI_CORE_SOURCES} ${IMGUI_BACKEND_SOURCES})
 
-target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static)
+target_link_libraries(imgui_lib PUBLIC SDL3::SDL3-static PRIVATE freetype)
 
 if(UNIX AND NOT APPLE)
     find_package(X11 REQUIRED)
@@ -62,9 +89,10 @@ endif()
 
 target_include_directories(imgui_lib PUBLIC
         ${imgui_SOURCE_DIR}
-        ${imgui_SOURCE_DIR}/backends)
+        ${imgui_SOURCE_DIR}/backends
+        ${imgui_SOURCE_DIR}/misc/freetype)
 
-target_compile_definitions(imgui_lib PUBLIC IMGUI_USE_WCHAR32)
+target_compile_definitions(imgui_lib PUBLIC IMGUI_USE_WCHAR32 IMGUI_ENABLE_FREETYPE)
 
 ######################################################################
 # main rendering libs

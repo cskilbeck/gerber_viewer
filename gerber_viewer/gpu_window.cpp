@@ -15,6 +15,7 @@
 
 #include "gerber_log.h"
 #include "util.h"
+#include "ui_fonts.h"
 #include "ui_theme.h"
 #include "gpu_window.h"
 
@@ -178,47 +179,55 @@ void *gpu_window::get_native_window_handle() const
 #endif
 }
 
+float gpu_window::get_ui_scale() const
+{
+    if(window == nullptr) {
+        return 1.0f;
+    }
+    float display_scale = SDL_GetWindowDisplayScale(window);
+    float pixel_density = SDL_GetWindowPixelDensity(window);
+    if(display_scale <= 0.0f) {
+        display_scale = 1.0f;
+    }
+    if(pixel_density <= 0.0f) {
+        pixel_density = 1.0f;
+    }
+    // On macOS Retina / Wayland fractional scaling, display_scale == pixel_density (coords are in points,
+    // ImGui scales font rasterization automatically via DisplayFramebufferScale).
+    // On Windows / X11, pixel_density == 1 and display_scale == DPI scale (e.g. 1.5), so ImGui scales UI & fonts by ui_scale.
+    float ui_scale = display_scale / pixel_density;
+    if(ui_scale < 0.5f) {
+        ui_scale = 0.5f;
+    } else if(ui_scale > 4.0f) {
+        ui_scale = 4.0f;
+    }
+    return ui_scale;
+}
+
+void gpu_window::request_font_reload(std::string locale_tag, bool dark_mode)
+{
+    pending_font_locale = std::move(locale_tag);
+    pending_font_dark_mode = dark_mode;
+    font_reload_pending = true;
+}
+
 //////////////////////////////////////////////////////////////////////
 
 void gpu_window::init()
 {
     SDL_Init(SDL_INIT_VIDEO);
 
-    window = SDL_CreateWindow(window_name().c_str(), 1600, 900, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN);
+    SDL_WindowFlags const window_flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIDDEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    window = SDL_CreateWindow(window_name().c_str(), 1600, 900, window_flags);
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGuiIO &io = ImGui::GetIO();
 
-    auto fs = cmrc::my_assets::get_filesystem();
-    auto roboto_font_file = fs.open("Roboto-Medium.ttf");
-    auto matsym_font_file = fs.open("MaterialSymbols.ttf");
-    void const *roboto_font_data_ptr = roboto_font_file.begin();
-    void const *matsym_font_data_ptr = matsym_font_file.begin();
-    size_t roboto_font_data_size = roboto_font_file.size();
-    size_t matsym_font_data_size = matsym_font_file.size();
-
-    float fontSize = 15.5f;
-    ImFontConfig font_cfg{};
-    font_cfg.FontDataOwnedByAtlas = false;
-    font_cfg.OversampleH = 2;
-    font_cfg.OversampleV = 2;
-    io.Fonts->AddFontFromMemoryTTF(const_cast<void *>(roboto_font_data_ptr), static_cast<int>(roboto_font_data_size), fontSize, &font_cfg);
-
-    float iconSize = fontSize * 1.2f;
-    font_cfg.MergeMode = true;
-    font_cfg.PixelSnapH = true;
-    font_cfg.OversampleH = 1;
-    font_cfg.OversampleV = 1;
-    font_cfg.GlyphMinAdvanceX = iconSize;
-    font_cfg.GlyphOffset.y = (iconSize - fontSize) * 0.5f + 1.0f;
-
-    io.Fonts->AddFontFromMemoryTTF(const_cast<void *>(matsym_font_data_ptr), static_cast<int>(matsym_font_data_size), iconSize, &font_cfg);
-
     imgui_ini_filename = utf8_from_path(config_path(app_name, "imgui.ini"));
     io.IniFilename = imgui_ini_filename.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
-    ui_theme::apply_imgui_theme(ui_theme::resolve_is_dark(settings::theme_system));
+    ui_theme::apply_imgui_theme(ui_theme::resolve_is_dark(settings::theme_system), get_ui_scale());
 
     // ImGui platform + renderer backends initialized in on_init() after GPU device is created
 
@@ -226,6 +235,10 @@ void gpu_window::init()
         should_close = true;
         return;
     }
+
+    // Load system UI fonts (+ locale-ordered CJK fallbacks + icon subset) once after settings/locale are known
+    ui_fonts::load_fonts(font_reload_pending ? pending_font_locale : "en", pending_font_dark_mode);
+    font_reload_pending = false;
     if(window_state.width == 0 || window_state.height == 0) {
         window_state.width = 1600;
         window_state.height = 900;
@@ -273,6 +286,7 @@ void gpu_window::init()
         SDL_MaximizeWindow(window);
     }
     SDL_ShowWindow(window);
+    on_display_scale_changed();
     init_complete = true;
 }
 
@@ -282,6 +296,11 @@ void gpu_window::on_frame()
 {
     if(!init_complete) {
         return;
+    }
+
+    if(font_reload_pending) {
+        ui_fonts::load_fonts(pending_font_locale, pending_font_dark_mode);
+        font_reload_pending = false;
     }
 
     ImGui_ImplSDLGPU3_NewFrame();
@@ -345,6 +364,12 @@ bool gpu_window::update()
         case SDL_EVENT_WINDOW_EXPOSED: {
             if(event.window.windowID == SDL_GetWindowID(window)) {
                 on_window_refresh();
+            }
+        } break;
+
+        case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED: {
+            if(event.window.windowID == SDL_GetWindowID(window)) {
+                on_display_scale_changed();
             }
         } break;
 
