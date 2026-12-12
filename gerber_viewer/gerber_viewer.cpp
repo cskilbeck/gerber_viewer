@@ -38,6 +38,7 @@ namespace
 
 
     char const *const board_view_names[board_view_num_views] = { "All", "Front", "Back" };
+    char const *const unit_names[2] = { "mm", "inches" };
     char const *const theme_names[3] = { "System", "Dark", "Light" };
 
     enum menu_cmd_id : int
@@ -99,6 +100,30 @@ namespace
             ImGui::SetItemTooltip("%s", tooltip);
         }
         return clicked;
+    }
+
+    bool handle_dock_tab_bar_right_click(ImGuiDockNode *node)
+    {
+        if(!node) {
+            return false;
+        }
+        if(node->IsSplitNode()) {
+            return handle_dock_tab_bar_right_click(node->ChildNodes[0]) || handle_dock_tab_bar_right_click(node->ChildNodes[1]);
+        }
+        if(!node->IsVisible || node->Windows.Size != 1 || node->IsHiddenTabBar() || node->IsNoTabBar() || node->TabBar == nullptr) {
+            return false;
+        }
+        ImGuiWindow *hovered = GImGui->HoveredWindow;
+        if(hovered == nullptr || (hovered != node->HostWindow && hovered != node->VisibleWindow)) {
+            return false;
+        }
+        ImVec2 title_min = node->Pos;
+        ImVec2 title_max(node->Pos.x + node->Size.x, node->Pos.y + ImGui::GetFrameHeight());
+        if(ImGui::IsMouseHoveringRect(title_min, title_max, false)) {
+            node->WantHiddenTabBarToggle = true;
+            return true;
+        }
+        return false;
     }
 
     using gerber_lib::rect;
@@ -1947,10 +1972,14 @@ void gerber_viewer::ui()
     }
 
     if(settings.view_toolbar) {
-        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, 6.0f));
+        float constexpr pad_y = 6.0f;
+        float const toolbar_height = ImGui::GetFrameHeight() + pad_y * 2.0f + 1.0f;
+        ImGuiWindowFlags constexpr toolbar_flags =
+            ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings;
+
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(10.0f, pad_y));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
-        ImGui::Begin("Toolbar", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
-        {
+        if(ImGui::BeginViewportSideBar("##Toolbar", ImGui::GetMainViewport(), ImGuiDir_Up, toolbar_height, toolbar_flags)) {
             if(ImGui::Button(MATSYM_folder_open " Open")) {
                 file_open();
             }
@@ -1989,11 +2018,6 @@ void gerber_viewer::ui()
                 settings.flip_y = !settings.flip_y;
             }
 
-            ImGui::SameLine();
-            if(toolbar_toggle_button(MATSYM_layers " Wire", settings.wireframe, "Toggle Wireframe (W)")) {
-                settings.wireframe = !settings.wireframe;
-            }
-
             toolbar_separator();
 
             ImGui::AlignTextToFramePadding();
@@ -2011,6 +2035,31 @@ void gerber_viewer::ui()
                     if(ImGui::Selectable(board_view_names[n], is_selected)) {
                         settings.board_view = n;
                         isolate_selected_layer = false;
+                    }
+                    if(is_selected) {
+                        ImGui::SetItemDefaultFocus();
+                    }
+                }
+                ImGui::EndCombo();
+            }
+
+            ImGui::SameLine(0.0f, 12.0f);
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(pal.text_muted, "Units");
+            ImGui::SameLine();
+            float units_max_width = 0.0f;
+            for(int n = 0; n < 2; ++n) {
+                units_max_width = std::max(ImGui::CalcTextSize(unit_names[n]).x, units_max_width);
+            }
+            float units_combo_width = units_max_width + ImGui::GetStyle().FramePadding.x * 2.0f + ImGui::GetFrameHeight() + 6.0f;
+            ImGui::SetNextItemWidth(units_combo_width);
+            int cur_units = (settings.units == settings::units_inch) ? 1 : 0;
+            if(ImGui::BeginCombo("##units_combo", unit_names[cur_units], ImGuiComboFlags_PopupAlignLeft)) {
+                for(int n = 0; n < 2; ++n) {
+                    bool is_selected = (cur_units == n);
+                    if(ImGui::Selectable(unit_names[n], is_selected)) {
+                        settings.units = (n == 1) ? settings::units_inch : settings::units_mm;
+                        set_active_entity(active_entity);
                     }
                     if(is_selected) {
                         ImGui::SetItemDefaultFocus();
@@ -2042,6 +2091,13 @@ void gerber_viewer::ui()
             if(toolbar_toggle_button(MATSYM_settings "##prefs", show_preferences, "Preferences (Ctrl+,)")) {
                 show_preferences = !show_preferences;
             }
+
+            ImVec2 win_pos = ImGui::GetWindowPos();
+            ImVec2 win_size = ImGui::GetWindowSize();
+            ImGui::GetWindowDrawList()->AddRectFilled(
+                ImVec2(win_pos.x, win_pos.y + win_size.y - 1.0f),
+                ImVec2(win_pos.x + win_size.x, win_pos.y + win_size.y),
+                ImGui::GetColorU32(ImGuiCol_Border));
         }
         ImGui::End();
         ImGui::PopStyleVar(2);
@@ -2494,22 +2550,16 @@ void gerber_viewer::on_render()
 
         ImGui::DockBuilderRemoveNodeChildNodes(dockspace_id);
 
-        // Top toolbar (full width)
-        ImGuiID dock_top_id;
-        ImGuiID dock_rest_id;
-        ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Up, 0.048f, &dock_top_id, &dock_rest_id);
-
         // Right info panel (21% width)
         ImGuiID dock_right_id;
         ImGuiID dock_middle_id;
-        ImGui::DockBuilderSplitNode(dock_rest_id, ImGuiDir_Right, 0.21f, &dock_right_id, &dock_middle_id);
+        ImGui::DockBuilderSplitNode(dockspace_id, ImGuiDir_Right, 0.21f, &dock_right_id, &dock_middle_id);
 
         // Left layers panel (22% of remaining width)
         ImGuiID dock_left_id;
         ImGuiID dock_center_id;
         ImGui::DockBuilderSplitNode(dock_middle_id, ImGuiDir_Left, 0.22f, &dock_left_id, &dock_center_id);
 
-        ImGui::DockBuilderDockWindow("Toolbar", dock_top_id);
         ImGui::DockBuilderDockWindow("Info", dock_right_id);
         ImGui::DockBuilderDockWindow("Layers", dock_left_id);
 #ifdef _DEBUG
@@ -2522,11 +2572,16 @@ void gerber_viewer::on_render()
                 n->SetLocalFlags(n->LocalFlags | ImGuiDockNodeFlags_AutoHideTabBar);
             }
         };
-        hide_tab_bar(dock_top_id);
         hide_tab_bar(dock_right_id);
         hide_tab_bar(dock_left_id);
 
         ImGui::DockBuilderFinish(dockspace_id);
+    }
+
+    if(ImGui::IsMouseClicked(ImGuiMouseButton_Right) && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId)) {
+        if(handle_dock_tab_bar_right_click(ImGui::DockBuilderGetNode(dockspace_id))) {
+            set_active();
+        }
     }
 
     ImGuiDockNode *central_node = ImGui::DockBuilderGetCentralNode(dockspace_id);
